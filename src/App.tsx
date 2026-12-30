@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import i18n, { LANGS } from './i18n'
 import { parseArquivo, autoMapear, mapearCandidato, exportarCSV } from './lib/parser'
-import { calcularScore, type ConfigTriagem, type DadosCandidato } from './lib/engine'
+import { Review } from './Review'
+import { calcularScore, sugerirRequisitos, type ConfigTriagem, type DadosCandidato } from './lib/engine'
 import { mapearPerfilGupy } from './lib/gupy-profile'
 import { salvarProcesso, criarTriagem, salvarCandidatos, listarCandidatos } from './lib/db'
 import { type Candidato } from './lib/supabase'
@@ -12,7 +13,7 @@ type Classificacao = 'aprovado' | 'potencial' | 'reprovado' | 'pendente'
 // Critérios sem configuração ficam neutros. A decisão deve ser dominada por
 // aderência comprovada à função, experiência relevante e localização quando aplicável.
 const PESOS_PADRAO = { d1:55, d2:0, d3:25, d4:0, d5:0, d8:0, d9:0, d10:20 }
-const BADGE_COLORS: Record<string, string> = { aprovado:'46,204,113', potencial:'201,168,76', reprovado:'231,76,60', pendente:'136,135,128' }
+const BADGE_COLORS: Record<string, string> = { aprovado:'46,204,113', potencial:'136,210,255', reprovado:'255,156,170', pendente:'187,198,220' }
 
 function Badge({ children, color }: { children: React.ReactNode; color: string }) {
   return <span style={{ display:'inline-flex', alignItems:'center', padding:'3px 10px', borderRadius:20, fontSize:11, fontWeight:600, background:`rgba(${color},0.14)`, color:`rgb(${color})`, border:`0.5px solid rgba(${color},0.3)` }}>{children}</span>
@@ -38,15 +39,8 @@ function limparCargoGupy(valor: unknown): string {
 function termosObrigatoriosDaVaga(vaga: any): string[] {
   // Só sugerimos termos técnicos inequívocos encontrados nos pré-requisitos da vaga.
   // O recrutador pode ajustar antes da triagem; isso evita transformar texto genérico em bloqueio.
-  const fonte = String([vaga?.prerequisites, vaga?.relevantExperiences].filter(Boolean).join(' ')).toLowerCase()
-  if (!fonte) return []
-  const catalogo: [RegExp, string][] = [
-    [/s\s*\/?\s*4\s*hana|s4hana/i, 'SAP S/4HANA'], [/\bsap\b/i, 'SAP'], [/\babap\b/i, 'ABAP'],
-    [/\bapi(?:s)?\b/i, 'API'], [/\brest\b/i, 'REST'], [/\bsoap\b/i, 'SOAP'], [/\bjson\b/i, 'JSON'], [/\bxml\b/i, 'XML'],
-    [/\bsql\b/i, 'SQL'], [/power\s*bi/i, 'Power BI'], [/\bprotheus\b/i, 'Protheus'], [/\btotvs\b/i, 'TOTVS'],
-    [/salesforce/i, 'Salesforce'], [/\bpython\b/i, 'Python'], [/\bjava\b/i, 'Java'], [/\.net|dotnet/i, '.NET'],
-  ]
-  return [...new Set(catalogo.filter(([padrao]) => padrao.test(fonte)).map(([, termo]) => termo))].slice(0, 6)
+  return sugerirRequisitos([vaga?.prerequisites,vaga?.relevantExperiences].filter(Boolean).join('\n'))
+
 }
 
 function dadosDaVaga(job: any): DadosVagaImportada {
@@ -56,12 +50,15 @@ function dadosDaVaga(job: any): DadosVagaImportada {
   return { nome: limparCargoGupy(job?.name), cargo, descritivo, obrigatorios: termosObrigatoriosDaVaga(job) }
 }
 
+async function requestGupy(url:string, init?:RequestInit){
+  const response=await fetch(url,init)
+  if(response.status===401)window.dispatchEvent(new Event('robinho:expired'))
+  return response
+}
+
 export default function App() {
   const { t } = useTranslation()
-  const [nav, setNav] = useState<Nav>('dashboard')
-  const [autorizado, setAutorizado] = useState(() => sessionStorage.getItem('robinho_acesso') === 'liberado')
-  const [senhaAcesso, setSenhaAcesso] = useState('')
-  const [erroSenha, setErroSenha] = useState('')
+  const [nav, setNav] = useState<Nav>('gupy')
   const [lang, setLang] = useState(localStorage.getItem('robinho_lang') || 'pt')
   const [pesos, setPesos] = useState(PESOS_PADRAO)
   const [pNome, setPNome] = useState('')
@@ -108,6 +105,48 @@ export default function App() {
   const [gBuscaId, setGBuscaId] = useState('')
   const [gVagaInfo, setGVagaInfo] = useState<any>(null)
   const [criteriosVagaId, setCriteriosVagaId] = useState('')
+  const [moved,setMoved]=useState<string[]>([])
+  const [screening,setScreening]=useState(false)
+  const [screenCount,setScreenCount]=useState('')
+  const moveLock=React.useRef(false)
+  const menu=React.useRef<HTMLDivElement>(null)
+  const differentCode=!!gJobId && !!gBuscaId.trim() && gBuscaId.trim()!==gJobId
+  const jobLabel=gVagaInfo?.name || gJobs.find(j=>String(j.id)===gJobId)?.name
+  function resetReview() {
+    setGCands([]); setGSel({}); setGSteps([]); setGStepId('');setMoved([]);setGMoveLog([])
+    setGStatus('');setScreenCount('')
+  }
+  function selectJob(id:string){
+    setGJobId(id)
+    if(id!==gJobId){
+      resetReview()
+      setGVagaInfo(null);setCandidatos([]);setFiltro('todos')
+    }
+  }
+  useEffect(()=>{
+    const bar=menu.current
+    if(!bar) return
+    const position=()=>{
+      const active=bar.querySelector<HTMLButtonElement>('[aria-current=page]')
+      if(!active)return
+      bar.style.setProperty('--offset',active.offsetLeft+'px')
+      bar.style.setProperty('--width',active.offsetWidth+'px')
+      active.scrollIntoView({block:'nearest',inline:'nearest'})
+    }
+    position()
+    const observer=new ResizeObserver(position)
+    observer.observe(bar)
+    return ()=>observer.disconnect()
+  },[nav,lang])
+  function invalidateReview(){
+    setConfigAtiva(false)
+    if(gCands.length && !gLoading){resetReview();setCandidatos([]);setGStatus('Os critérios mudaram. Inicie uma nova triagem para atualizar os perfis.')}
+  }
+  const clearFilters=()=>{
+    setConhecObrig(Array(6).fill(''));setConhec(Array(6).fill(''));setCargosCompativeis('')
+    setTermosExcluidos(''); setSalMin(''); setSalMax('');setD10cidades('')
+    setD9i1('Não Aplicável');setD9i2('Não Aplicável');setD8elim(false);setD4ativo(false)
+  }
 
   const mudarIdioma = (l: string) => { setLang(l); localStorage.setItem('robinho_lang', l); i18n.changeLanguage(l) }
   const mostrarAlerta = (msg: string, tipo: 'success'|'warn'|'info' = 'success') => { setAlert({ msg, tipo }); setTimeout(() => setAlert(null), 3500) }
@@ -122,11 +161,20 @@ export default function App() {
   }, [pDesc])
 
   const construirConfig = (vagaImportada?: DadosVagaImportada): ConfigTriagem => {
+    // O React ainda não aplicou os resets desta execução quando a importação resolve.
+    if (vagaImportada && criteriosVagaId && criteriosVagaId!==gJobId) {
+      return {
+        descritivo:vagaImportada.descritivo, cargo_buscado:vagaImportada.cargo,
+        sensibilidade:'normal', limiar_aprovado:70, limiar_potencial:40,
+        pesos:PESOS_PADRAO,
+        config:{cargo_obrigatorio:true,conhecimentos_obrigatorios:vagaImportada.obrigatorios}
+      }
+    }
     const obrigatoriosManuais = conhecObrig.map(item => item.trim()).filter(Boolean)
     const obrigatorios = obrigatoriosManuais.length ? obrigatoriosManuais : (vagaImportada?.obrigatorios || [])
     return {
-      descritivo: vagaImportada?.descritivo || pDesc,
-      cargo_buscado: vagaImportada?.cargo || pCargo,
+      descritivo: vagaImportada ? vagaImportada.descritivo : pDesc,
+      cargo_buscado: vagaImportada ? vagaImportada.cargo : pCargo,
       sensibilidade: pSens,
       limiar_aprovado: limAp,
       limiar_potencial: limPot,
@@ -149,10 +197,19 @@ export default function App() {
     const vaga = dadosDaVaga(job)
     setPNome(vaga.nome || '')
     setPCargo(vaga.cargo || '')
-    if (vaga.descritivo) setPDesc(vaga.descritivo)
+    setPDesc(vaga.descritivo || '')
     setCriteriosVagaId(String(job?.id || ''))
-    // Nunca sobrescrever uma revisão manual de requisitos já feita pelo recrutador.
-    setConhecObrig(atual => atual.some(item => item.trim()) ? atual : [...vaga.obrigatorios, ...Array(Math.max(0, 6 - vaga.obrigatorios.length)).fill('')])
+    if (criteriosVagaId!==String(job?.id)) {
+      if(criteriosVagaId) {
+        clearFilters()
+        setPesos(PESOS_PADRAO);setPSens('normal');setLimAp(70);setLimPot(40)
+      }
+      if(criteriosVagaId || !conhecObrig.some(item=>item.trim())){
+        setConhecObrig([...vaga.obrigatorios, ...Array(Math.max(0, 6 - vaga.obrigatorios.length)).fill('')])
+      }
+      setProcessoId(null);setConfigAtiva(false)
+    }
+
     return vaga
   }
 
@@ -181,13 +238,13 @@ export default function App() {
     setProcessando(true); setProgresso(0)
     const cfg = construirConfig()
     const dadosMap: DadosCandidato[] = csvRows.map(r => mapearCandidato(r, mapeamento))
-    const resultados = dadosMap.map((d, i) => { const r = calcularScore(cfg, d); setProgresso(Math.round((i+1)/dadosMap.length*100)); return { ...r, score_custom:{}, ...d, id:String(i), triagem_id:'local', processo_id:'local', wpp_enviado:false, wpp_enviado_at:null, salario_pret:null, dados_brutos:d.dados_brutos, created_at:new Date().toISOString(), rank:i+1 } as unknown as Candidato & {rank:number} })
+    const resultados = dadosMap.map((d, i) => { const r = calcularScore(cfg, d); setProgresso(Math.round((i+1)/dadosMap.length*40)); return { ...r, score_custom:{}, ...d, id:String(i), triagem_id:'local', processo_id:'local', wpp_enviado:false, wpp_enviado_at:null, salario_pret:null, dados_brutos:d.dados_brutos, created_at:new Date().toISOString(), rank:i+1 } as unknown as Candidato & {rank:number} })
     try {
       const pid = processoId || (await salvarProcesso({ nome:pNome||'Processo', responsavel:pResp, cargo_buscado:cfg.cargo_buscado, descritivo:cfg.descritivo, sensibilidade:pSens, limiar_aprovado:limAp, limiar_potencial:limPot, pesos, config:cfg.config, idioma:lang as 'pt'|'en'|'es' }))?.id
       if (pid) {
         const tr = await criarTriagem(pid, `Triagem ${new Date().toLocaleDateString('pt-BR')}`, mapeamento)
         if (tr) {
-          await salvarCandidatos(tr.id, pid, dadosMap, cfg, (done, total) => setProgresso(Math.round(done/total*100)))
+          await salvarCandidatos(tr.id, pid, dadosMap, cfg, (done, total) => setProgresso(40+Math.round(done/total*60)))
           const saved = await listarCandidatos(tr.id)
           if (saved.length) { setCandidatos(saved.map((c,i) => ({...c, rank:i+1}))); setProcessando(false); setStep(4); setNav('results'); return }
         }
@@ -205,7 +262,7 @@ export default function App() {
   const gupyCarregarVagas = async () => {
     setGLoading(true); setGStatus('Conectando à Gupy...')
     try {
-      const r = await fetch('/api/gupy?action=jobs')
+      const r = await requestGupy('/api/gupy?action=jobs')
       const data = await r.json()
       if (!r.ok) { setGStatus('❌ ' + (data.error || 'Erro ao conectar')); setGLoading(false); return }
       const jobs = (data.results || data.data || []).map((j: any) => ({ id: j.id, name: j.name }))
@@ -216,7 +273,8 @@ export default function App() {
   }
 
   const gupyCarregarCandidatos = async () => {
-    if (!gJobId) return
+    if (!gJobId || differentCode || gLoading || processando) return
+    resetReview();setCandidatos([]);setFiltro('todos');setScreening(true)
     setGLoading(true); setGStatus('Buscando candidatos e etapas...')
     try {
       // A vaga selecionada sempre alimenta os critérios desta execução. Isso evita
@@ -224,11 +282,16 @@ export default function App() {
       let vagaImportada: DadosVagaImportada | undefined
       if (criteriosVagaId !== String(gJobId)) {
         setGStatus('Importando critérios da vaga antes da triagem...')
-        const rJob = await fetch(`/api/gupy?action=jobinfo&jobId=${gJobId}`)
-        const jobData = await rJob.json()
-        if (!rJob.ok) { setGStatus('❌ ' + (jobData.error || 'Não foi possível importar os critérios da vaga')); return }
-        setGVagaInfo(jobData.job)
-        vagaImportada = aplicarDadosDaVaga(jobData.job)
+        let job=gVagaInfo
+        if(!job || String(job.id)!==gJobId) {
+          const rJob = await requestGupy(`/api/gupy?action=jobinfo&jobId=${gJobId}`)
+          const jobData = await rJob.json()
+          if (!rJob.ok) { setGStatus(jobData.error || 'Não foi possível importar os critérios da vaga'); return }
+          job=jobData.job
+          if(String(job?.id)!==gJobId){setGStatus('Não foi possível validar a vaga. Confira o código.');return}
+          setGVagaInfo(job)
+        }
+        vagaImportada = aplicarDadosDaVaga(job)
       }
       const [rApps, rSteps] = await Promise.all([
         fetch(`/api/gupy?action=applications&jobId=${gJobId}`),
@@ -236,6 +299,7 @@ export default function App() {
       ])
       const apps = await rApps.json(); const steps = await rSteps.json()
       if (!rApps.ok) { setGStatus('❌ ' + (apps.error || 'Erro')); setGLoading(false); return }
+      if(!rSteps.ok) {setGStatus('Não foi possível consultar as etapas da vaga. Tente novamente.');return}
       const normalizarEtapa = (valor: unknown) => String(valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase()
       const appsRecebidos = apps.results || apps.data || []
       const cadastroId = String(apps.filteredByStep?.id || '')
@@ -243,46 +307,50 @@ export default function App() {
       // aceitando ID ou nome, porque em algumas respostas a Gupy não manda o nome.
       const filtrados = appsRecebidos.filter((a: any) => {
         const stepId = a.currentStepId ?? a.stepId ?? a.currentStep?.id
-        return cadastroId ? String(stepId || '') === cadastroId || normalizarEtapa(a.currentStep?.name || a.currentStepName) === 'cadastro' : normalizarEtapa(a.currentStep?.name || a.currentStepName) === 'cadastro'
+        return cadastroId && stepId!=null ? String(stepId)===cadastroId : normalizarEtapa(a.currentStep?.name || a.currentStepName)==='cadastro'
       })
-      const appsCadastro = filtrados.length || !cadastroId ? filtrados : appsRecebidos
-      const etapasProcesso = (steps.results || steps.data || []).filter((s: any) => {
-        const t = String(s.type || '').toLowerCase()
-        const n = String(s.name || '').toLowerCase()
-        // manter apenas etapas reais do processo; excluir status de reprovação/finais
-        return !t.includes('reprov') && !t.includes('disapprov') && !t.includes('rejected') &&
-               !n.includes('reprov') && !n.includes('desist') && !t.includes('hired') && !t.includes('final')
-      })
+      const appsCadastro = filtrados
+      const blocked = /cadastro|registration|reprov|rejei|reject|disapprov|desist|withdraw|give.up|contrat|hire|hiring|final|cancel|encerr|elimin|admiss|arquiv|disqualif/
+      const etapasProcesso = (steps.results || steps.data || (Array.isArray(steps)?steps:[])).filter((s: any) =>
+        s.id && s.name && String(s.id)!==cadastroId && !blocked.test(normalizarEtapa(s.name+' '+(s.type || '')))
+      )
       setGSteps(etapasProcesso.map((s: any) => ({ id: s.id, name: s.name + (s.type ? ` (${s.type})` : '') })))
       const cfg = construirConfig(vagaImportada)
       if (!cfg.cargo_buscado.trim() && !cfg.descritivo.trim()) { setGStatus('❌ Não foi possível identificar os critérios da vaga. Revise a importação antes de triar.'); return }
-      const lista = appsCadastro.map((a: any) => {
+      const lista:any[]=[]
+      for(const [index,a] of appsCadastro.entries()){
+        if(index%25===0){
+          setScreenCount(index+' de '+appsCadastro.length)
+          await new Promise(resolve=>setTimeout(resolve,0))
+        }
         const d: DadosCandidato = mapearPerfilGupy(a)
         const r = calcularScore(cfg, d)
-        return { ...d, ...r, applicationId: a.id, gupyScore: a.score, stepAtual: a.currentStep?.name || '—', gupyUrl: `https://minervafoods.gupy.io/companies/jobs/${gJobId}/candidates` }
-      }).sort((a: any, b: any) => b.score_total - a.score_total)
+        lista.push({ ...d, ...r, applicationId: a.id, gupyScore: a.score, stepAtual: a.currentStep?.name || 'Cadastro', gupyUrl: `https://minervafoods.gupy.io/companies/jobs/${gJobId}/candidates` })
+      }
+      lista.sort((a,b)=>b.score_total-a.score_total)
       setGCands(lista)
       // Alimentar Dashboard e Resultados com o ranking completo
       const ranqueados = lista.map((cd: any, i: number) => ({ ...cd, id: String(cd.applicationId), rank: i + 1 }))
       setCandidatos(ranqueados as any)
-      // Pré-selecionar aprovados
-      const sel: Record<string, boolean> = {}
-      lista.forEach((c: any) => { if (c.classificacao === 'aprovado') sel[c.applicationId] = true })
-      setGSel(sel)
-      setGStatus(`✅ ${lista.length} candidatos da etapa Cadastro triados · ${Object.keys(sel).length} aprovados pré-selecionados · 📊 Ranking disponível no Dashboard e em Resultados`)
+      setGStatus((lista.length ? lista.length+(lista.length===1?' perfil':' perfis')+' em Cadastro. Revise antes de selecionar.' : 'Não há candidaturas em Cadastro para esta vaga.')+(apps.missingProfiles ? ' Dados incompletos em '+apps.missingProfiles+' perfil(is).':''))
+
     } catch (e) { console.warn('[Robinho] Falha na triagem Gupy', e); setGStatus('❌ Falha ao buscar candidatos') }
-    finally { setGLoading(false) }
+    finally {setGLoading(false);setScreening(false)}
   }
 
+  const jobMatchesCode=(job:any)=>job?.id && (String(job.id)===gBuscaId.trim() || String(job.code||'').endsWith('-'+gBuscaId.trim()))
   const gupyBuscarVagaPorId = async () => {
-    if (!gBuscaId.trim()) { setGStatus('⚠️ Digite o número da vaga'); return }
-    setGLoading(true); setGStatus(`Buscando vaga ${gBuscaId} na Gupy...`); setGVagaInfo(null)
+    if(gLoading)return
+    if(!/^\d+$/.test(gBuscaId.trim())) { setGStatus('Informe apenas números no código da vaga.');mostrarAlerta('Informe o código numérico da vaga.','warn');return }
+    if (gJobId!==gBuscaId.trim()) selectJob('')
+    setGLoading(true); setGStatus(`Buscando vaga ${gBuscaId} na Gupy...`)
     try {
-      const r = await fetch(`/api/gupy?action=jobinfo&jobId=${gBuscaId.trim()}`)
+      const r = await requestGupy(`/api/gupy?action=jobinfo&jobId=${gBuscaId.trim()}`)
       const data = await r.json()
       if (!r.ok) { setGStatus('❌ ' + (data.error || 'Vaga não encontrada')); setGLoading(false); return }
-      setGVagaInfo(data.job)
-      setGJobId(String(data.job.id))
+      if(!jobMatchesCode(data.job)) {setGStatus('A vaga retornada não corresponde ao código informado.');setGLoading(false);return}
+      selectJob(String(data.job.id)); setGVagaInfo(data.job); setGBuscaId(String(data.job.id))
+
       setGStatus(`✅ Vaga encontrada: ${data.job.name}`)
     } catch { setGStatus('❌ Falha na conexão com a Gupy') }
     setGLoading(false)
@@ -290,175 +358,112 @@ export default function App() {
 
   const gupyAplicarVagaAosParametros = () => {
     if (!gVagaInfo) return
-    const vaga = aplicarDadosDaVaga(gVagaInfo)
+    const vaga = criteriosVagaId===gJobId ? dadosDaVaga(gVagaInfo) : aplicarDadosDaVaga(gVagaInfo)
     setNav('params')
     mostrarAlerta(vaga.obrigatorios.length ? `✅ Dados da vaga aplicados. ${vaga.obrigatorios.length} requisito(s) técnico(s) sugerido(s) para revisão.` : '✅ Dados da vaga aplicados aos Parâmetros!')
   }
 
-  const gupyPuxarParaParametros = async () => {
-    if (!gBuscaId.trim()) { mostrarAlerta('⚠️ Digite o código da vaga', 'warn'); return }
+  const gupyPuxarParaParametros = async (open=false) => {
+    if(gLoading)return
+    if(!/^\d+$/.test(gBuscaId.trim())) { setGStatus('Informe apenas números no código da vaga.');mostrarAlerta('Informe o código numérico da vaga.','warn');return }
     setGLoading(true)
     mostrarAlerta(`🔎 Buscando vaga ${gBuscaId} na Gupy...`, 'info')
     try {
-      const r = await fetch(`/api/gupy?action=jobinfo&jobId=${gBuscaId.trim()}`)
+      const r = await requestGupy(`/api/gupy?action=jobinfo&jobId=${gBuscaId.trim()}`)
       const data = await r.json()
       if (!r.ok) { mostrarAlerta('❌ ' + (data.error || 'Vaga não encontrada'), 'warn'); setGLoading(false); return }
       const job = data.job
-      setGVagaInfo(job)
-      setGJobId(String(job.id))
+      if(!jobMatchesCode(job)){mostrarAlerta('A vaga retornada não corresponde ao código informado.','warn');setGLoading(false);return}
+      selectJob(String(job.id)); setGVagaInfo(job); setGBuscaId(String(job.id))
+
       aplicarDadosDaVaga(job)
+      if(open)setNav('params')
       mostrarAlerta(`✅ Vaga "${job.name}" importada da Gupy!`)
     } catch { mostrarAlerta('❌ Falha na conexão com a Gupy', 'warn') }
     setGLoading(false)
   }
 
   const gupyMoverSelecionados = async () => {
-    const ids = Object.entries(gSel).filter(([,v])=>v).map(([k])=>k)
+    if (gLoading || differentCode || moveLock.current || !gJobId || !gSteps.some(s=>String(s.id)===gStepId))return
+    const ids = [...new Set(gCands.filter(c=>c.applicationId && gSel[c.applicationId] && !moved.includes(String(c.applicationId))).map(c=>String(c.applicationId)))]
     if (!ids.length || !gStepId) { setGStatus('⚠️ Selecione candidatos e a etapa de destino'); return }
     const etapa = gSteps.find(s=>String(s.id)===String(gStepId))?.name || 'etapa selecionada'
-    if (!window.confirm(`Confirmar movimentação de ${ids.length} candidato(s) para "${etapa}" na Gupy?\n\nEsta ação será refletida imediatamente na plataforma Gupy.`)) return
-    setGLoading(true); setGMoveLog([])
+    moveLock.current=true
+    setGLoading(true); setGMoveLog([]);setGStatus('Movendo candidaturas na Gupy…')
     const log: string[] = []
     for (const appId of ids) {
       const cand = gCands.find((c:any)=>String(c.applicationId)===String(appId))
       try {
-        const r = await fetch('/api/gupy?action=move', {
+        const r = await requestGupy('/api/gupy?action=move', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jobId: gJobId, applicationId: appId, stepId: gStepId }),
         })
-        if (r.ok) log.push(`✅ ${cand?.nome || appId} → ${etapa}`)
+        if (r.ok) {
+          log.push('✓ '+(cand?.nome || appId)+' → '+etapa)
+          setMoved(prev=>[...prev,appId])
+          setGSel(prev=>({...prev,[appId]:false}))
+        }
+        else if(r.status===401) break
         else { const e = await r.json(); log.push(`❌ ${cand?.nome || appId}: ${e.error || e.detail || 'erro'}`) }
       } catch { log.push(`❌ ${cand?.nome || appId}: falha de rede`) }
       setGMoveLog([...log])
     }
-    setGStatus(`Concluído: ${log.filter(l=>l.startsWith('✅')).length}/${ids.length} movidos com sucesso`)
+    setGStatus(`Concluído: ${log.filter(l=>l.startsWith('✓')).length}/${ids.length} movidos com sucesso`)
+    moveLock.current=false
     setGLoading(false)
   }
 
-  const S: React.CSSProperties = {}
-  const navBtn = (n: Nav, label: string) => (
-    <button key={n} onClick={() => setNav(n)} style={{ padding:'8px 16px', borderRadius:'6px 6px 0 0', fontSize:12, fontWeight:500, background:'transparent', border:'none', cursor:'pointer', whiteSpace:'nowrap', letterSpacing:.3, borderBottom:`2px solid ${nav===n?'var(--gold)':'transparent'}`, color:nav===n?'var(--gold)':'var(--text-muted)', transition:'all .18s' }}>{label}</button>
-  )
+  const openCriteria=()=>{
+    if(gLoading)return
+    if(gVagaInfo && criteriosVagaId!==gJobId)gupyAplicarVagaAosParametros()
+    else if(gJobId && !gVagaInfo && gBuscaId.trim()===gJobId)gupyPuxarParaParametros(true)
+    else setNav('params')
+  }
+  const navBtn = (n:Nav,label:string) => <button key={n} aria-current={nav===n?'page':undefined} onClick={()=>n==='params'&&!differentCode?openCriteria():setNav(n)}>{label}</button>
 
   const labelStyle: React.CSSProperties = { fontSize:11, fontWeight:600, color:'var(--gold)', letterSpacing:.8, textTransform:'uppercase', display:'block', marginBottom:6 }
   const secTitle = (txt: string) => <p style={{ fontSize:12, fontWeight:600, color:'var(--gold)', letterSpacing:.8, textTransform:'uppercase', marginBottom:'1rem' }}>{txt}</p>
 
-  const validarAcesso = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (senhaAcesso === 'proibido') {
-      sessionStorage.setItem('robinho_acesso', 'liberado')
-      setAutorizado(true)
-      setErroSenha('')
-      return
-    }
-    setErroSenha('Senha inválida. Tente novamente.')
-  }
-
-  if (!autorizado) {
-    return (
-      <div style={{ minHeight:'100vh', display:'grid', placeItems:'center', padding:24, background:'radial-gradient(circle at top, #2a1017 0%, #0a0a0f 52%, #050507 100%)' }}>
-        <form onSubmit={validarAcesso} style={{ width:'min(100%, 420px)', padding:'2.25rem', borderRadius:18, background:'rgba(20,20,28,0.86)', border:'1px solid rgba(201,168,76,0.35)', boxShadow:'0 18px 60px rgba(0,0,0,0.48)', backdropFilter:'blur(18px)' }}>
-          <div style={{ width:52, height:52, borderRadius:14, display:'grid', placeItems:'center', marginBottom:18, background:'linear-gradient(135deg,#C41E3A,#8B1325)', color:'#fff', fontSize:24, fontWeight:800 }}>R</div>
-          <h1 style={{ margin:0, color:'#fff', fontSize:24 }}>Acesso restrito</h1>
-          <p style={{ margin:'8px 0 22px', color:'var(--text-muted)', fontSize:13, lineHeight:1.5 }}>Ecossistema de Talent Acquisition Estratégico · Minerva Foods</p>
-          <label style={{ ...labelStyle, marginBottom:8 }}>Senha de acesso</label>
-          <input autoFocus type="password" value={senhaAcesso} onChange={e => { setSenhaAcesso(e.target.value); setErroSenha('') }} placeholder="Digite a senha" style={{ width:'100%', boxSizing:'border-box', padding:'12px 14px', borderRadius:9, border:'1px solid rgba(255,255,255,0.18)', background:'rgba(255,255,255,0.07)', color:'#fff', fontSize:15, outline:'none' }} />
-          {erroSenha && <p role="alert" style={{ margin:'10px 0 0', color:'#ff8c96', fontSize:12 }}>{erroSenha}</p>}
-          <button type="submit" style={{ width:'100%', marginTop:18, padding:'12px 16px', borderRadius:9, border:'none', cursor:'pointer', fontWeight:700, fontSize:14, color:'#fff', background:'linear-gradient(135deg,#C41E3A,#8B1325)', boxShadow:'0 6px 18px rgba(196,30,58,0.28)' }}>Entrar no sistema</button>
-        </form>
-      </div>
-    )
-  }
-
   return (
-    <div style={{ minHeight:'100vh' }}>
-      {/* HEADER */}
-      <header style={{ padding:'0 2rem', height:64, display:'flex', alignItems:'center', justifyContent:'space-between', background:'rgba(10,10,15,0.88)', borderBottom:'0.5px solid rgba(201,168,76,0.25)', position:'sticky', top:0, zIndex:100, backdropFilter:'blur(20px)' }}>
-        <div style={{ display:'flex', alignItems:'center', gap:12 }}>
-          <div style={{ width:32, height:32, borderRadius:6, background:'linear-gradient(135deg,#C41E3A,#8B1325)', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:700, color:'#fff', fontSize:14 }}>R</div>
+    <div className="rb">
+      <header className="rb-top">
+        <strong>Robinho<span>.</span></strong>
+        <details className="rb-links">
+          <summary>Ferramentas</summary>
           <div>
-            <div style={{ fontSize:15, fontWeight:600 }}>{t('brand')}</div>
-            <div style={{ fontSize:11, color:'var(--text-muted)', letterSpacing:.5, textTransform:'uppercase', marginTop:1 }}>{t('subtitle')}</div>
+            <a href="https://cronograma-de-vagas.vercel.app/" target="_blank" rel="noreferrer">Roadmap da Vaga ↗</a>
+            <a href="https://minerva-foods-kairos.vercel.app/" target="_blank" rel="noreferrer">Kairós ↗</a>
+            <a href="https://maia.minervafoods.com/c/new" target="_blank" rel="noreferrer">Hakol Hunter ↗</a>
+            <a href="https://olho-de-guia.vercel.app/" target="_blank" rel="noreferrer">Eureka ↗</a>
           </div>
-        </div>
-        <div style={{ display:'flex', alignItems:'center', gap:10 }}>
-          <select value={lang} onChange={e=>mudarIdioma(e.target.value)} style={{ width:'auto', padding:'5px 10px', fontSize:12, background:'rgba(255,255,255,0.06)', border:'0.5px solid var(--border)', borderRadius:6, color:'var(--text)' }}>
-            {LANGS.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
-          </select>
-          <Badge color="201,168,76">v1.7</Badge>
-          <Badge color="46,204,113">● Ativo</Badge>
-        </div>
+        </details>
+        <select aria-label="Idioma" value={lang} onChange={e=>mudarIdioma(e.target.value)}>
+          {LANGS.map(l=><option key={l.code} value={l.code}>{l.label}</option>)}
+        </select>
       </header>
-
-      {/* NAV */}
-      <nav style={{ display:'flex', gap:2, padding:'1.25rem 2rem 0', borderBottom:'0.5px solid var(--border)', background:'rgba(10,10,15,0.6)', backdropFilter:'blur(12px)', overflowX:'auto' }}>
-        {navBtn('dashboard', t('nav.dashboard'))}
-        {navBtn('params', t('nav.params'))}
-        {navBtn('triagem', t('nav.triagem'))}
-        {navBtn('results', t('nav.results'))}
-        {navBtn('whatsapp', t('nav.whatsapp'))}
-        {navBtn('gupy', '🔗 Gupy')}
-        {navBtn('config', t('nav.config'))}
-        <div style={{ marginLeft:'auto', display:'flex', alignItems:'center', paddingBottom:4 }}>
-          <a
-            href="https://cronograma-de-vagas.vercel.app/"
-            target="_blank"
-            rel="noreferrer"
-            style={{
-              padding:'7px 20px', borderRadius:8, fontSize:12, fontWeight:700,
-              background:'linear-gradient(135deg,#2ECC71,#1A7A41)',
-              color:'#fff', textDecoration:'none', letterSpacing:.5,
-              boxShadow:'0 2px 10px rgba(46,204,113,0.45)',
-              border:'0.5px solid rgba(46,204,113,0.6)',
-              whiteSpace:'nowrap', display:'flex', alignItems:'center', gap:6,
-              marginRight:8,
-            }}
-          >📅 Planejamento de Seleção</a>
-          <a
-            href="https://minerva-foods-kairos.vercel.app/"
-            target="_blank"
-            rel="noreferrer"
-            style={{
-              padding:'7px 20px', borderRadius:8, fontSize:12, fontWeight:700,
-              background:'linear-gradient(135deg,#C9A84C,#8B6914)',
-              color:'#fff', textDecoration:'none', letterSpacing:.5,
-              boxShadow:'0 2px 10px rgba(201,168,76,0.45)',
-              border:'0.5px solid rgba(201,168,76,0.6)',
-              whiteSpace:'nowrap', display:'flex', alignItems:'center', gap:6,
-            }}
-          >⚡ Kairós</a>
-          <a
-            href="https://maia.minervafoods.com/c/new"
-            target="_blank"
-            rel="noreferrer"
-            style={{
-              padding:'7px 20px', borderRadius:8, fontSize:12, fontWeight:700,
-              background:'linear-gradient(135deg,#8E44AD,#5B2C6F)',
-              color:'#fff', textDecoration:'none', letterSpacing:.5,
-              boxShadow:'0 2px 10px rgba(142,68,173,0.45)',
-              border:'0.5px solid rgba(142,68,173,0.6)',
-              whiteSpace:'nowrap', display:'flex', alignItems:'center', gap:6,
-              marginLeft:8,
-            }}
-          >🎯 Hakol Hunter</a>
-          <a
-            href="https://olho-de-guia.vercel.app/"
-            target="_blank"
-            rel="noreferrer"
-            style={{
-              padding:'7px 20px', borderRadius:8, fontSize:12, fontWeight:700,
-              background:'linear-gradient(135deg,#3498DB,#1B5E8A)',
-              color:'#fff', textDecoration:'none', letterSpacing:.5,
-              boxShadow:'0 2px 10px rgba(52,152,219,0.45)',
-              border:'0.5px solid rgba(52,152,219,0.6)',
-              whiteSpace:'nowrap', display:'flex', alignItems:'center', gap:6,
-              marginLeft:8,
-            }}
-          >🔎 Eureka</a>
+      <nav aria-label="Seções do Robinho" className="rb-nav">
+        <button aria-label="Seções anteriores" onClick={()=>menu.current?.scrollBy({left:-220})}>‹</button>
+        <div ref={menu} onKeyDown={e=>{
+          const children=Array.from(e.currentTarget.querySelectorAll('button'))
+          const i=children.indexOf(e.target as HTMLButtonElement)
+          if(!['ArrowRight','ArrowLeft','Home','End'].includes(e.key))return
+          e.preventDefault()
+          const next=e.key==='Home'?0:e.key==='End'?children.length-1:(i+(e.key==='ArrowRight'?1:-1)+children.length)%children.length
+          children[next].focus()
+          children[next].click()
+        }}>
+          {navBtn('gupy','Gupy')}
+          {navBtn('params',t('nav.params'))}
+          {navBtn('results',t('nav.results'))}
+          {navBtn('dashboard',t('nav.dashboard'))}
+          {navBtn('triagem',t('nav.triagem'))}
+          {navBtn('whatsapp',t('nav.whatsapp'))}
+          {navBtn('config',t('nav.config'))}
         </div>
+        <button aria-label="Próximas seções" onClick={()=>menu.current?.scrollBy({left:220})}>›</button>
       </nav>
+      <main key={nav}>
 
-      <main style={{ padding:'2rem', maxWidth:1400, margin:'0 auto' }}>
         {alert && <Alerta msg={alert.msg} tipo={alert.tipo} />}
 
         {/* DASHBOARD */}
@@ -466,8 +471,9 @@ export default function App() {
           <div className="fade-in">
             <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', marginBottom:'1.5rem' }}>
               <div><h1 style={{ fontSize:20, fontWeight:600 }}>{t('dashboard.title')}</h1><p style={{ fontSize:12, color:'var(--text-muted)', marginTop:2 }}>{t('dashboard.sub')}</p></div>
-              <button onClick={()=>setNav('triagem')} style={{ padding:'9px 18px', borderRadius:8, fontSize:13, fontWeight:600, background:'linear-gradient(135deg,#C41E3A,#8B1325)', color:'#fff', border:'none', cursor:'pointer' }}>{t('dashboard.newTriagem')}</button>
+              <button onClick={()=>setNav('gupy')} style={{ padding:'9px 18px', borderRadius:8, fontSize:13, fontWeight:600, background:'linear-gradient(135deg,#C41E3A,#8B1325)', color:'#fff', border:'none', cursor:'pointer' }}>{t('dashboard.newTriagem')}</button>
             </div>
+            <p role="status" style={{marginBottom:16}}>Para revisão • {candidatos.filter(c=>c.classificacao==='pendente').length}</p>
             <div style={{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:'1rem', marginBottom:'1.5rem' }}>
               {[{label:t('dashboard.total'),value:stats.total,color:'var(--text)',sub:'100%'},{label:t('dashboard.aprovados'),value:stats.ap,color:'var(--green)',sub:pct(stats.ap,stats.total)+'%'},{label:t('dashboard.potenciais'),value:stats.pot,color:'var(--gold)',sub:pct(stats.pot,stats.total)+'%'},{label:t('dashboard.reprovados'),value:stats.rep,color:'var(--red-light)',sub:`Score médio: ${stats.avg}`}].map((k,i) => (
                 <div key={i} className="glass" style={{ padding:'1.25rem', textAlign:'center' }}>
@@ -481,7 +487,7 @@ export default function App() {
               <div className="glass" style={{ padding:'1.5rem' }}>
                 <h3 style={{ fontSize:14, fontWeight:600, marginBottom:'1.25rem' }}>{t('dashboard.funil')}</h3>
                 {!stats.total ? <div style={{ textAlign:'center', padding:'2rem', color:'var(--text-muted)', fontSize:13 }}>{t('dashboard.noData')}</div> :
-                  [{label:t('dashboard.total'),v:stats.total,color:'52,152,219',p:100},{label:t('dashboard.potenciais'),v:stats.ap+stats.pot,color:'201,168,76',p:pct(stats.ap+stats.pot,stats.total)},{label:t('dashboard.aprovados'),v:stats.ap,color:'46,204,113',p:pct(stats.ap,stats.total)}].map((f,i) => (
+                  [{label:t('dashboard.total'),v:stats.total,color:'52,152,219',p:100},{label:t('dashboard.potenciais'),v:stats.ap+stats.pot,color:'136,210,255',p:pct(stats.ap+stats.pot,stats.total)},{label:t('dashboard.aprovados'),v:stats.ap,color:'46,204,113',p:pct(stats.ap,stats.total)}].map((f,i) => (
                     <div key={i} style={{ display:'flex', alignItems:'center', gap:10, padding:'8px 0', borderBottom:'0.5px solid var(--border)' }}>
                       <span style={{ fontSize:12, color:'var(--text-muted)', minWidth:80 }}>{f.label}</span>
                       <div style={{ flex:1, height:6, background:'rgba(255,255,255,0.06)', borderRadius:3, overflow:'hidden' }}><div style={{ width:`${f.p}%`, height:'100%', background:`rgb(${f.color})`, borderRadius:3 }} /></div>
@@ -506,7 +512,7 @@ export default function App() {
             </div>
             {stats.ap > 0 && (
               <div className="glass" style={{ padding:'1.5rem', marginTop:'1.25rem' }}>
-                <h3 style={{ fontSize:14, fontWeight:600, marginBottom:'1.25rem' }}>🏆 Ranking de Aprovados — maior pontuação primeiro</h3>
+                <h3 style={{ fontSize:14, fontWeight:600, marginBottom:'1.25rem' }}>Ranking de Aprovados — maior pontuação primeiro</h3>
                 {[...candidatos].filter(c => c.classificacao === 'aprovado').sort((a, b) => b.score_total - a.score_total).map((c, i) => {
                   const li = c.linkedin_url && c.linkedin_url !== '—' ? (c.linkedin_url.startsWith('http') ? c.linkedin_url : 'https://' + c.linkedin_url) : ''
                   const gp = (c as any).gupyUrl || ''
@@ -518,7 +524,7 @@ export default function App() {
                         <div style={{ fontSize:10, color:'var(--text-muted)' }}>{[c.cargo_atual, c.email].filter(Boolean).join(' · ')}</div>
                       </div>
                       <span style={{ fontSize:16, fontWeight:700, color:'var(--green)', minWidth:36, textAlign:'right' }}>{c.score_total}</span>
-                      {gp && <a href={gp} target="_blank" rel="noreferrer" style={{ padding:'5px 12px', borderRadius:6, fontSize:11, fontWeight:600, background:'rgba(196,30,58,0.15)', color:'#FF8FA3', border:'0.5px solid rgba(196,30,58,0.35)', textDecoration:'none', whiteSpace:'nowrap' }}>Ver na Gupy →</a>}
+                      {gp && <a href={gp} target="_blank" rel="noreferrer" style={{ padding:'5px 12px', borderRadius:6, fontSize:11, fontWeight:600, background:'rgba(36,92,229,0.15)', color:'#adcaff', border:'0.5px solid rgba(36,92,229,0.35)', textDecoration:'none', whiteSpace:'nowrap' }}>Ver na Gupy →</a>}
                       {li && <a href={li} target="_blank" rel="noreferrer" style={{ padding:'5px 12px', borderRadius:6, fontSize:11, fontWeight:600, background:'rgba(52,152,219,0.15)', color:'#7EC8E3', border:'0.5px solid rgba(52,152,219,0.35)', textDecoration:'none', whiteSpace:'nowrap' }}>LinkedIn →</a>}
                     </div>
                   )
@@ -530,7 +536,10 @@ export default function App() {
 
         {/* PARÂMETROS */}
         {nav === 'params' && (
-          <div className="fade-in">
+          <div className="fade-in rb-params" onChange={e=>{
+            if(e.target instanceof HTMLInputElement && e.target.getAttribute('aria-label')==='Código da vaga')return
+            invalidateReview()
+          }}>
             <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'1.5rem' }}>
               <div><h1 style={{ fontSize:20, fontWeight:600 }}>{t('params.title')}</h1><p style={{ fontSize:12, color:'var(--text-muted)', marginTop:2 }}>{t('params.sub')}</p></div>
               <div style={{ display:'flex', flexDirection:'column', alignItems:'center', gap:4 }}>
@@ -539,89 +548,96 @@ export default function App() {
               </div>
             </div>
             <div className="glass" style={{ padding:'1.5rem', marginBottom:'1.25rem' }}>
-              {secTitle('📋 INFORMAÇÕES DA VAGA')}
-              <div style={{ display:'flex', gap:8, alignItems:'flex-end', marginBottom:'1rem', padding:'12px 14px', background:'rgba(201,168,76,0.05)', border:'0.5px solid rgba(201,168,76,0.25)', borderRadius:10 }}>
+              {secTitle('INFORMAÇÕES DA VAGA')}
+              <div style={{ display:'flex', gap:8, alignItems:'flex-end', marginBottom:'1rem', padding:'12px 14px', background:'rgba(136,210,255,0.05)', border:'0.5px solid rgba(136,210,255,0.25)', borderRadius:10 }}>
                 <div style={{ flex:1 }}>
                   <label style={labelStyle}>Código da Vaga (Gupy)</label>
-                  <input value={gBuscaId} onChange={e=>setGBuscaId(e.target.value)} placeholder="Ex: 11532042" onKeyDown={e=>{if(e.key==='Enter')gupyPuxarParaParametros()}} />
+                  <input aria-label="Código da vaga" disabled={gLoading} value={gBuscaId} onChange={e=>setGBuscaId(e.target.value)} placeholder="Ex: 11532042" onKeyDown={e=>{if(e.key==='Enter')gupyPuxarParaParametros()}} />
                 </div>
-                <button onClick={gupyPuxarParaParametros} disabled={gLoading} style={{ padding:'10px 20px', borderRadius:8, fontSize:13, fontWeight:600, background:'linear-gradient(135deg,#C9A84C,#8B6914)', color:'#fff', border:'none', cursor:'pointer', whiteSpace:'nowrap' }} className={gLoading?'pulse':''}>
+                <button onClick={()=>gupyPuxarParaParametros()} disabled={gLoading} style={{ padding:'10px 20px', borderRadius:8, fontSize:13, fontWeight:600, background:'linear-gradient(135deg,#C9A84C,#8B6914)', color:'#fff', border:'none', cursor:'pointer', whiteSpace:'nowrap' }} className={gLoading?'pulse':''}>
                   {gLoading ? '⏳ Buscando...' : '⬇️ Puxar da Gupy'}
                 </button>
               </div>
               <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'1rem' }}>
                 {[{label:t('params.processo'),val:pNome,set:setPNome,ph:'Ex: Gerente de Exportações · Minerva Foods'},{label:t('params.responsavel'),val:pResp,set:setPResp,ph:''},{label:t('params.cargo'),val:pCargo,set:setPCargo,ph:'Ex: Gerente de Exportações'}].map((f,i) => (
-                  <div key={i}><label style={labelStyle}>{f.label}</label><input value={f.val} onChange={e=>f.set(e.target.value)} placeholder={f.ph} /></div>
+                  <div key={i}><label style={labelStyle}>{f.label}</label><input aria-label={f.label} value={f.val} onChange={e=>f.set(e.target.value)} placeholder={f.ph} /></div>
                 ))}
                 <div><label style={labelStyle}>{t('params.sensibilidade')}</label>
-                  <select value={pSens} onChange={e=>setPSens(e.target.value as typeof pSens)}>
+                  <select aria-label="Sensibilidade" value={pSens} onChange={e=>setPSens(e.target.value as typeof pSens)}>
                     <option value="strict">{t('params.sens_strict')}</option>
                     <option value="normal">{t('params.sens_normal')}</option>
                     <option value="flex">{t('params.sens_flex')}</option>
                   </select>
                 </div>
               </div>
-              <div style={{ marginTop:'1rem' }}><label style={labelStyle}>{t('params.descritivo')}</label><textarea value={pDesc} onChange={e=>setPDesc(e.target.value)} placeholder={t('params.descritivo_ph')} rows={5} /></div>
-              {keywords.length > 0 && <div style={{ marginTop:'1rem' }}><p style={{ fontSize:10, color:'var(--text-muted)', letterSpacing:.5, textTransform:'uppercase', marginBottom:6 }}>{t('params.termos')}</p>{keywords.map(k=><span key={k} style={{ display:'inline-block', padding:'2px 8px', background:'rgba(201,168,76,0.1)', color:'var(--gold-light)', border:'0.5px solid rgba(201,168,76,0.25)', borderRadius:20, fontSize:11, margin:2 }}>{k}</span>)}</div>}
+              <div style={{ marginTop:'1rem' }}><label style={labelStyle}>{t('params.descritivo')}</label><textarea aria-label="Descritivo" value={pDesc} onChange={e=>setPDesc(e.target.value)} placeholder={t('params.descritivo_ph')} rows={5} /></div>
+              {keywords.length > 0 && <div style={{ marginTop:'1rem' }}><p style={{ fontSize:10, color:'var(--text-muted)', letterSpacing:.5, textTransform:'uppercase', marginBottom:6 }}>{t('params.termos')}</p>{keywords.map(k=><span key={k} style={{ display:'inline-block', padding:'2px 8px', background:'rgba(136,210,255,0.1)', color:'var(--gold-light)', border:'0.5px solid rgba(136,210,255,0.25)', borderRadius:20, fontSize:11, margin:2 }}>{k}</span>)}</div>}
             </div>
-            <div className="glass" style={{ padding:'1.5rem', marginBottom:'1.25rem' }}>
-              {secTitle('🎯 LIMIARES DE CLASSIFICAÇÃO')}
-              <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'1rem' }}>
-                <div><label style={labelStyle}>{t('params.limiar_ap')}</label><input type="number" value={limAp} onChange={e=>setLimAp(+e.target.value)} min={1} max={100} /><p style={{ fontSize:10, color:'var(--text-dim)', marginTop:4 }}>Score ≥ {limAp} pts → ✅</p></div>
-                <div><label style={labelStyle}>{t('params.limiar_pot')}</label><input type="number" value={limPot} onChange={e=>setLimPot(+e.target.value)} min={1} max={100} /><p style={{ fontSize:10, color:'var(--text-dim)', marginTop:4 }}>Score ≥ {limPot} pts → ⚡</p></div>
-              </div>
-            </div>
-            <div className="glass" style={{ padding:'1.5rem', marginBottom:'1.25rem' }}>
-              {secTitle('⚖️ PESOS DAS DIMENSÕES')}
-              {([['d1','Aderência ao Descritivo'],['d2','Perfil LinkedIn'],['d3','Tempo na Posição'],['d4','Liderança'],['d5','Formação Acadêmica'],['d8','Indústria de Carne'],['d9','Idiomas'],['d10','Localização']] as [keyof typeof pesos,string][]).map(([k,label]) => (
-                <div key={k} style={{ display:'flex', alignItems:'center', gap:12, padding:'8px 0', borderBottom:'0.5px solid var(--border)' }}>
-                  <span style={{ fontSize:12, flex:1, color:'var(--text-muted)' }}>{label}</span>
-                  <input type="number" value={pesos[k]} min={0} max={100} style={{ width:70, textAlign:'center' }} onChange={e=>setPesos(p=>({...p,[k]:Math.max(0,Math.min(100,+e.target.value))}))} />
-                  <span style={{ fontSize:11, color:'var(--text-dim)' }}>pts</span>
-                </div>
-              ))}
-              <div style={{ marginTop:'1rem' }}>
-                <label style={labelStyle}>D9 — Idioma 1</label>
-                <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:8 }}>
-                  <select value={d9i1} onChange={e=>setD9i1(e.target.value)}><option>Não Aplicável</option><option>Inglês</option><option>Espanhol</option><option>Francês</option><option>Alemão</option></select>
-                  <select value={d9n1} onChange={e=>setD9n1(e.target.value)}><option value="basico">Básico</option><option value="intermediario">Intermediário</option><option value="avancado">Avançado</option><option value="fluente">Fluente</option></select>
-                </div>
-                <label style={labelStyle}>D9 — Idioma 2</label>
-                <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:8 }}>
-                  <select value={d9i2} onChange={e=>setD9i2(e.target.value)}><option>Não Aplicável</option><option>Espanhol</option><option>Inglês</option><option>Francês</option></select>
-                  <select value={d9n2} onChange={e=>setD9n2(e.target.value)}><option value="basico">Básico</option><option value="intermediario">Intermediário</option><option value="avancado">Avançado</option></select>
-                </div>
-                <label style={labelStyle}>D10 — Cidades aceitas</label>
-                <input value={d10cidades} onChange={e=>setD10cidades(e.target.value)} placeholder="São Paulo, Campinas, Ribeirão Preto..." style={{ marginBottom:8 }} />
-                <label style={labelStyle}>Pretensão Salarial — Faixa de Aproximação (R$)</label>
-                <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:4 }}>
-                  <input type="number" value={salMin} onChange={e=>setSalMin(e.target.value)} placeholder="Mínimo — ex: 8000" />
-                  <input type="number" value={salMax} onChange={e=>setSalMax(e.target.value)} placeholder="Máximo — ex: 15000" />
-                </div>
-                <p style={{ fontSize:10, color:'var(--text-dim)', marginBottom:8 }}>Parâmetro de aproximação: candidatos dentro da faixa ganham bônus. Quem não informou pretensão NÃO é penalizado.</p>
+            <section className="rb-panel">
+              <div className="rb-row"><h2>Critérios da vaga</h2><button onClick={()=>{invalidateReview();clearFilters()}}>Limpar filtros</button></div>
                 <label style={labelStyle}>Requisitos Essenciais — bloqueiam aprovação</label>
                 <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:4 }}>
                   {conhecObrig.map((v, i) => (
-                    <input key={i} value={v}
+                    <input aria-label={'Requisito essencial '+(i+1)} key={i} value={v}
                       onChange={e => setConhecObrig(arr => arr.map((x, j) => j === i ? e.target.value : x))}
                       placeholder={['Ex: SAP S/4HANA', 'Ex: API | IDoc | CPI', 'Ex: Inglês avançado', 'Ex: Excel avançado', 'Ex: NR-10', 'Ex: CNH B'][i]} />
                   ))}
                 </div>
                 <p style={{ fontSize:10, color:'var(--text-dim)', marginBottom:8 }}>O candidato precisa comprovar todos os itens preenchidos na experiência. Use <b>|</b> para alternativas equivalentes (ex.: API | IDoc | CPI).</p>
                 <label style={labelStyle}>Cargos compatíveis / sinônimos</label>
-                <input value={cargosCompativeis} onChange={e=>setCargosCompativeis(e.target.value)} placeholder="Ex.: Analista SAP, Consultor SAP, Desenvolvedor ABAP" style={{ marginBottom:4 }} />
+                <input aria-label="Cargos compatíveis" value={cargosCompativeis} onChange={e=>setCargosCompativeis(e.target.value)} placeholder="Ex.: Analista SAP, Consultor SAP, Desenvolvedor ABAP" style={{ marginBottom:4 }} />
                 <p style={{ fontSize:10, color:'var(--text-dim)', marginBottom:8 }}>O cargo importado é obrigatório. Cadastre aqui apenas títulos que você aceita como equivalentes.</p>
                 <label style={labelStyle}>Termos de exclusão (opcional)</label>
-                <input value={termosExcluidos} onChange={e=>setTermosExcluidos(e.target.value)} placeholder="Ex.: consultoria terceirizada, disponibilidade apenas presencial" style={{ marginBottom:8 }} />
+                <input aria-label="Termos de exclusão" value={termosExcluidos} onChange={e=>setTermosExcluidos(e.target.value)} placeholder="Ex.: consultoria terceirizada, disponibilidade apenas presencial" style={{ marginBottom:8 }} />
+              <details><summary>Conhecimentos preferenciais ({conhec.filter(v=>v.trim()).length})</summary>
                 <label style={labelStyle}>Conhecimentos Preferenciais — até 6</label>
                 <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:4 }}>
                   {conhec.map((v, i) => (
-                    <input key={i} value={v}
+                    <input aria-label={'Conhecimento preferencial '+(i+1)} key={i} value={v}
                       onChange={e => setConhec(arr => arr.map((x, j) => j === i ? e.target.value : x))}
                       placeholder={['Ex: Relatório GRI', 'Ex: Pegada de Carbono', 'Ex: Excel Avançado', 'Ex: SAP', 'Ex: Auditoria Ambiental', 'Ex: Power BI'][i]} />
                   ))}
                 </div>
                 <p style={{ fontSize:10, color:'var(--text-dim)', marginBottom:8 }}>Estes itens ajudam a ordenar os candidatos elegíveis, mas não aprovam ninguém sozinho.</p>
+              </details>
+            </section>
+            <details className="rb-advanced">
+              <summary>Filtros avançados • Pontuação, idiomas, localização e salário</summary>
+            <div className="glass" style={{ padding:'1.5rem', marginBottom:'1.25rem' }}>
+              {secTitle('LIMIARES DE CLASSIFICAÇÃO')}
+              <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'1rem' }}>
+                <div><label style={labelStyle}>{t('params.limiar_ap')}</label><input type="number" aria-label="Mínimo para aprovado" value={limAp} onChange={e=>setLimAp(+e.target.value)} min={1} max={100} /><p style={{ fontSize:10, color:'var(--text-dim)', marginTop:4 }}>Score ≥ {limAp} pts → ✅</p></div>
+                <div><label style={labelStyle}>{t('params.limiar_pot')}</label><input type="number" aria-label="Mínimo para potencial" value={limPot} onChange={e=>setLimPot(+e.target.value)} min={1} max={100} /><p style={{ fontSize:10, color:'var(--text-dim)', marginTop:4 }}>Score ≥ {limPot} pts → ⚡</p></div>
+              </div>
+            </div>
+            <div className="glass" style={{ padding:'1.5rem', marginBottom:'1.25rem' }}>
+              {secTitle('PESOS DAS DIMENSÕES')}
+              {([['d1','Aderência ao Descritivo'],['d2','Perfil LinkedIn'],['d3','Tempo na Posição'],['d4','Liderança'],['d5','Formação Acadêmica'],['d8','Indústria de Carne'],['d9','Idiomas'],['d10','Localização']] as [keyof typeof pesos,string][]).map(([k,label]) => (
+                <div key={k} style={{ display:'flex', alignItems:'center', gap:12, padding:'8px 0', borderBottom:'0.5px solid var(--border)' }}>
+                  <span style={{ fontSize:12, flex:1, color:'var(--text-muted)' }}>{label}</span>
+                  <input type="number" aria-label={label} value={pesos[k]} min={0} max={100} style={{ width:70, textAlign:'center' }} onChange={e=>setPesos(p=>({...p,[k]:Math.max(0,Math.min(100,+e.target.value))}))} />
+                  <span style={{ fontSize:11, color:'var(--text-dim)' }}>pts</span>
+                </div>
+              ))}
+              <div style={{ marginTop:'1rem' }}>
+                <label style={labelStyle}>D9 — Idioma 1</label>
+                <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:8 }}>
+                  <select aria-label="Idioma 1" value={d9i1} onChange={e=>setD9i1(e.target.value)}><option>Não Aplicável</option><option>Inglês</option><option>Espanhol</option><option>Francês</option><option>Alemão</option></select>
+                  <select aria-label="Nível do idioma 1" value={d9n1} onChange={e=>setD9n1(e.target.value)}><option value="basico">Básico</option><option value="intermediario">Intermediário</option><option value="avancado">Avançado</option><option value="fluente">Fluente</option></select>
+                </div>
+                <label style={labelStyle}>D9 — Idioma 2</label>
+                <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:8 }}>
+                  <select aria-label="Idioma 2" value={d9i2} onChange={e=>setD9i2(e.target.value)}><option>Não Aplicável</option><option>Espanhol</option><option>Inglês</option><option>Francês</option></select>
+                  <select aria-label="Nível do idioma 2" value={d9n2} onChange={e=>setD9n2(e.target.value)}><option value="basico">Básico</option><option value="intermediario">Intermediário</option><option value="avancado">Avançado</option></select>
+                </div>
+                <label style={labelStyle}>D10 — Cidades aceitas</label>
+                <input aria-label="Cidades aceitas" value={d10cidades} onChange={e=>setD10cidades(e.target.value)} placeholder="São Paulo, Campinas, Ribeirão Preto..." style={{ marginBottom:8 }} />
+                <label style={labelStyle}>Pretensão Salarial — Faixa de Aproximação (R$)</label>
+                <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:4 }}>
+                  <input type="number" aria-label="Salário mínimo" value={salMin} onChange={e=>setSalMin(e.target.value)} placeholder="Mínimo — ex: 8000" />
+                  <input type="number" aria-label="Salário máximo" value={salMax} onChange={e=>setSalMax(e.target.value)} placeholder="Máximo — ex: 15000" />
+                </div>
+                <p style={{ fontSize:10, color:'var(--text-dim)', marginBottom:8 }}>Parâmetro de aproximação: candidatos dentro da faixa ganham bônus. Quem não informou pretensão NÃO é penalizado.</p>
                 <div style={{ display:'flex', gap:10, marginTop:8 }}>
                   <input type="checkbox" checked={d8elim} onChange={e=>setD8elim(e.target.checked)} id="d8e" style={{ width:'auto' }} />
                   <label htmlFor="d8e" style={{ fontSize:12, cursor:'pointer' }}>D8 — Indústria de carne como critério eliminatório</label>
@@ -632,10 +648,12 @@ export default function App() {
                 </div>
               </div>
             </div>
+            </details>
             <div style={{ display:'flex', gap:'.75rem', flexWrap:'wrap' }}>
+              <button onClick={()=>setNav('gupy')}>Voltar à Gupy</button>
               <button onClick={salvarConfig} style={{ padding:'10px 20px', borderRadius:8, fontSize:13, fontWeight:600, background:configAtiva?'linear-gradient(135deg,#2ECC71,#1A7A41)':'linear-gradient(135deg,#C41E3A,#8B1325)', color:'#fff', border:configAtiva?'1px solid rgba(133,255,181,.55)':'1px solid transparent', boxShadow:configAtiva?'0 0 18px rgba(46,204,113,.38)':'none', cursor:'pointer', transition:'all .25s ease' }}>{configAtiva?'✓ Configuração Ativada':t('params.salvar')}</button>
-              <button onClick={()=>{ const k=Object.keys(pesos) as (keyof typeof pesos)[]; const per=Math.floor(100/k.length); const rem=100-per*k.length; const n={} as typeof pesos; k.forEach((key,i)=>{n[key]=per+(i===0?rem:0)}); setPesos(n) }} style={{ padding:'10px 20px', borderRadius:8, fontSize:13, fontWeight:600, background:'rgba(255,255,255,0.08)', color:'var(--text)', border:'0.5px solid var(--border)', cursor:'pointer' }}>{t('params.balancear')}</button>
-              <button onClick={()=>setPesos(PESOS_PADRAO)} style={{ padding:'10px 20px', borderRadius:8, fontSize:13, fontWeight:600, background:'rgba(255,255,255,0.08)', color:'var(--text)', border:'0.5px solid var(--border)', cursor:'pointer' }}>{t('params.restaurar')}</button>
+              <button onClick={()=>{ invalidateReview();const k=Object.keys(pesos) as (keyof typeof pesos)[]; const per=Math.floor(100/k.length); const rem=100-per*k.length; const n={} as typeof pesos; k.forEach((key,i)=>{n[key]=per+(i===0?rem:0)}); setPesos(n) }} style={{ padding:'10px 20px', borderRadius:8, fontSize:13, fontWeight:600, background:'rgba(255,255,255,0.08)', color:'var(--text)', border:'0.5px solid var(--border)', cursor:'pointer' }}>{t('params.balancear')}</button>
+              <button onClick={()=>{invalidateReview();setPesos(PESOS_PADRAO)}} style={{ padding:'10px 20px', borderRadius:8, fontSize:13, fontWeight:600, background:'rgba(255,255,255,0.08)', color:'var(--text)', border:'0.5px solid var(--border)', cursor:'pointer' }}>{t('params.restaurar')}</button>
             </div>
           </div>
         )}
@@ -647,13 +665,13 @@ export default function App() {
             <p style={{ fontSize:12, color:'var(--text-muted)', marginBottom:'1.5rem' }}>{t('triagem.sub')}</p>
             <div style={{ display:'flex', marginBottom:'2rem' }}>
               {[t('triagem.step1'),t('triagem.step2'),t('triagem.step3'),t('triagem.step4')].map((s,i) => (
-                <div key={i} style={{ flex:1, padding:'10px', textAlign:'center', fontSize:11, fontWeight:600, background:step===i+1?'rgba(201,168,76,0.1)':step>i+1?'rgba(46,204,113,0.08)':'rgba(255,255,255,0.03)', border:'0.5px solid', borderColor:step===i+1?'rgba(201,168,76,0.4)':step>i+1?'rgba(46,204,113,0.3)':'var(--border)', color:step===i+1?'var(--gold)':step>i+1?'var(--green)':'var(--text-dim)', borderRadius:i===0?'8px 0 0 8px':i===3?'0 8px 8px 0':0 }}>
+                <div key={i} style={{ flex:1, padding:'10px', textAlign:'center', fontSize:11, fontWeight:600, background:step===i+1?'rgba(136,210,255,0.1)':step>i+1?'rgba(46,204,113,0.08)':'rgba(255,255,255,0.03)', border:'0.5px solid', borderColor:step===i+1?'rgba(136,210,255,0.4)':step>i+1?'rgba(46,204,113,0.3)':'var(--border)', color:step===i+1?'var(--gold)':step>i+1?'var(--green)':'var(--text-dim)', borderRadius:i===0?'8px 0 0 8px':i===3?'0 8px 8px 0':0 }}>
                   <span style={{ display:'block', fontSize:18, marginBottom:2 }}>{i+1}</span>{s}
                 </div>
               ))}
             </div>
             <div className="glass" style={{ padding:'1.5rem', marginBottom:'1.25rem' }}>
-              <div onClick={()=>document.getElementById('csv-input')?.click()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)handleFile(f)}} style={{ border:'1.5px dashed rgba(201,168,76,0.4)', borderRadius:12, padding:'2.5rem', textAlign:'center', cursor:'pointer', background:'rgba(201,168,76,0.03)' }}>
+              <div onClick={()=>document.getElementById('csv-input')?.click()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)handleFile(f)}} style={{ border:'1.5px dashed rgba(136,210,255,0.4)', borderRadius:12, padding:'2.5rem', textAlign:'center', cursor:'pointer', background:'rgba(136,210,255,0.03)' }}>
                 <input type="file" id="csv-input" style={{ display:'none' }} accept=".csv,.xlsx,.xlsm,.xls" onChange={e=>{if(e.target.files?.[0])handleFile(e.target.files[0])}} />
                 <div style={{ fontSize:36, marginBottom:'1rem', opacity:.5 }}>📊</div>
                 <div style={{ fontSize:14, fontWeight:500, color:'var(--text-muted)', marginBottom:4 }}>{dropText || t('triagem.dropzone')}</div>
@@ -674,13 +692,13 @@ export default function App() {
                     {mapeamento[k] && <Badge color="46,204,113">{t('common.auto')}</Badge>}
                   </div>
                 ))}
-                <button onClick={iniciarTriagem} style={{ marginTop:'1rem', width:'100%', padding:'12px', borderRadius:8, fontSize:14, fontWeight:600, background:'linear-gradient(135deg,#C41E3A,#8B1325)', color:'#fff', border:'none', cursor:'pointer' }}>🚀 {t('triagem.iniciar')}</button>
+                <button disabled={processando||gLoading} onClick={iniciarTriagem} style={{ marginTop:'1rem', width:'100%', padding:'12px', borderRadius:8, fontSize:14, fontWeight:600, background:'linear-gradient(135deg,#C41E3A,#8B1325)', color:'#fff', border:'none', cursor:'pointer' }}>{t('triagem.iniciar')}</button>
               </div>
             )}
             {processando && (
               <div className="glass" style={{ padding:'1.5rem' }}>
                 <p style={{ fontSize:14, fontWeight:600, marginBottom:'1rem' }}>⏳ {t('triagem.processando')}</p>
-                <div style={{ background:'rgba(255,255,255,0.06)', borderRadius:8, height:8, overflow:'hidden', marginBottom:'.75rem' }}><div style={{ height:'100%', background:'linear-gradient(90deg,#C41E3A,#C9A84C)', borderRadius:8, width:`${progresso}%`, transition:'width .3s' }} /></div>
+                <div style={{ background:'rgba(255,255,255,0.06)', borderRadius:8, height:8, overflow:'hidden', marginBottom:'.75rem' }}><div style={{ height:'100%', background:'linear-gradient(90deg,#154bea,#82f4ce)', borderRadius:8, width:`${progresso}%`, transition:'width .3s' }} /></div>
                 <p style={{ fontSize:12, color:'var(--text-muted)' }}>{progresso}%</p>
               </div>
             )}
@@ -694,11 +712,12 @@ export default function App() {
               <div><h1 style={{ fontSize:20, fontWeight:600 }}>{t('results.title')}</h1><p style={{ fontSize:12, color:'var(--text-muted)', marginTop:2 }}>{candidatosFiltrados.length} de {candidatos.length} candidatos</p></div>
               <div style={{ display:'flex', gap:8 }}>
                 <button onClick={()=>exportarCSV(candidatosFiltrados,`triagem_minerva_${Date.now()}.csv`)} style={{ padding:'8px 14px', borderRadius:8, fontSize:12, fontWeight:600, background:'rgba(255,255,255,0.08)', color:'var(--text)', border:'0.5px solid var(--border)', cursor:'pointer' }}>⬇️ {t('results.exportar')}</button>
-                <select value={filtro} onChange={e=>setFiltro(e.target.value as typeof filtro)} style={{ padding:'8px 12px', borderRadius:8, fontSize:12, width:180 }}>
+                <select aria-label="Classificação" value={filtro} onChange={e=>setFiltro(e.target.value as typeof filtro)} style={{ padding:'8px 12px', borderRadius:8, fontSize:12, width:180 }}>
                   <option value="todos">{t('results.todos')}</option>
                   <option value="aprovado">{t('results.aprovados')}</option>
                   <option value="potencial">{t('results.potenciais')}</option>
                   <option value="reprovado">{t('results.reprovados')}</option>
+                  <option value="pendente">Revisar</option>
                 </select>
               </div>
             </div>
@@ -709,8 +728,8 @@ export default function App() {
                   <tbody>
                     {!candidatosFiltrados.length ? <tr><td colSpan={10} style={{ padding:'3rem', textAlign:'center', color:'var(--text-muted)' }}>Nenhum candidato encontrado.</td></tr> :
                       candidatosFiltrados.map((c,i) => {
-                        const color = BADGE_COLORS[c.classificacao]||'136,135,128'
-                        const lbl = t(`results.classificacao.${c.classificacao}`)||c.classificacao
+                        const color = BADGE_COLORS[c.classificacao]||'187,198,220'
+                        const lbl = c.classificacao==='pendente'?'Revisar':t(`results.classificacao.${c.classificacao}`)||c.classificacao
                         const wppNum = (c.telefone||'').replace(/\D/g,'')
                         const wppMsg = encodeURIComponent(`Olá, ${(c.nome||'').split(',')[0]}! Minerva Foods — ${pNome}`)
                         const motivoEliminacao = String((c.detalhes as any)?.eliminado || '')
@@ -771,102 +790,39 @@ export default function App() {
         )}
 
         {/* GUPY */}
-        {nav === 'gupy' && (
-          <div className="fade-in">
-            <h1 style={{ fontSize:20, fontWeight:600, marginBottom:4 }}>Integração Gupy — Triagem & Movimentação</h1>
-            <p style={{ fontSize:12, color:'var(--text-muted)', marginBottom:'1.5rem' }}>Importe candidatos direto da Gupy, execute a triagem e mova os aprovados para a próxima etapa com um clique</p>
-
-            <div className="glass" style={{ padding:'1.5rem', marginBottom:'1.25rem' }}>
-              <p style={{ fontSize:12, fontWeight:600, color:'var(--gold)', letterSpacing:.8, textTransform:'uppercase', marginBottom:'1rem' }}>1️⃣ CONEXÃO E VAGA</p>
-              <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center' }}>
-                <button onClick={gupyCarregarVagas} disabled={gLoading} style={{ padding:'10px 18px', borderRadius:8, fontSize:13, fontWeight:600, background:'linear-gradient(135deg,#C41E3A,#8B1325)', color:'#fff', border:'none', cursor:'pointer' }}>🔌 Conectar e Listar Vagas</button>
-                {gJobs.length > 0 && (
-                  <>
-                    <select value={gJobId} onChange={e=>setGJobId(e.target.value)} style={{ flex:1, minWidth:250 }}>
-                      <option value="">— Selecione a vaga —</option>
-                      {gJobs.map(j=><option key={j.id} value={j.id}>{j.name}</option>)}
-                    </select>
-                    <button onClick={gupyCarregarCandidatos} disabled={!gJobId||gLoading} style={{ padding:'10px 18px', borderRadius:8, fontSize:13, fontWeight:600, background:'linear-gradient(135deg,#C9A84C,#8B6914)', color:'#fff', border:'none', cursor:'pointer' }}>📥 Importar e Triar Candidatos</button>
-                  </>
-                )}
-              </div>
-              <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center', marginTop:12, paddingTop:12, borderTop:'0.5px solid var(--border)' }}>
-                <input value={gBuscaId} onChange={e=>setGBuscaId(e.target.value)} placeholder="Ou busque direto pelo número da vaga — ex: 11532042" style={{ flex:1, minWidth:250 }} onKeyDown={e=>{if(e.key==='Enter')gupyBuscarVagaPorId()}} />
-                <button onClick={gupyBuscarVagaPorId} disabled={gLoading} style={{ padding:'10px 18px', borderRadius:8, fontSize:13, fontWeight:600, background:'rgba(255,255,255,0.08)', color:'var(--text)', border:'0.5px solid var(--border)', cursor:'pointer' }}>🔍 Puxar Vaga por ID</button>
-              </div>
-              {gVagaInfo && (
-                <div style={{ marginTop:12, padding:'14px 16px', background:'rgba(46,204,113,0.06)', border:'0.5px solid rgba(46,204,113,0.25)', borderRadius:10 }}>
-                  <p style={{ fontSize:14, fontWeight:600, marginBottom:4 }}>📋 {gVagaInfo.name}</p>
-                  <p style={{ fontSize:11, color:'var(--text-muted)' }}>
-                    ID: {gVagaInfo.id} · {gVagaInfo.type || ''} {gVagaInfo.city ? `· ${gVagaInfo.city}` : ''} {gVagaInfo.status ? `· Status: ${gVagaInfo.status}` : ''}
-                  </p>
-                  {gVagaInfo.description && <p style={{ fontSize:11, color:'var(--text-muted)', marginTop:6, maxHeight:60, overflow:'hidden' }}>{String(gVagaInfo.description).replace(/<[^>]+>/g,' ').slice(0,220)}...</p>}
-                  <div style={{ display:'flex', gap:8, marginTop:10 }}>
-                    <button onClick={gupyAplicarVagaAosParametros} style={{ padding:'8px 16px', borderRadius:8, fontSize:12, fontWeight:600, background:'linear-gradient(135deg,#2ECC71,#1A7A41)', color:'#fff', border:'none', cursor:'pointer' }}>✨ Aplicar aos Parâmetros de Triagem</button>
-                    <button onClick={gupyCarregarCandidatos} disabled={gLoading} style={{ padding:'8px 16px', borderRadius:8, fontSize:12, fontWeight:600, background:'linear-gradient(135deg,#C9A84C,#8B6914)', color:'#fff', border:'none', cursor:'pointer' }}>📥 Importar Candidatos desta Vaga</button>
-                  </div>
-                </div>
-              )}
-              {gStatus && <p style={{ fontSize:12, color:'var(--text-muted)', marginTop:10 }} className={gLoading?'pulse':''}>{gStatus}</p>}
-              <p style={{ fontSize:10, color:'var(--text-dim)', marginTop:8 }}>⚙️ Requer GUPY_API_TOKEN configurado nas Environment Variables da Vercel. A triagem usa os parâmetros configurados na aba Parâmetros.</p>
-            </div>
-
-            {gCands.length > 0 && (
-              <div className="glass" style={{ padding:'1.5rem', marginBottom:'1.25rem' }}>
-                <p style={{ fontSize:12, fontWeight:600, color:'var(--gold)', letterSpacing:.8, textTransform:'uppercase', marginBottom:'1rem' }}>2️⃣ REVISÃO — {gCands.length} CANDIDATOS TRIADOS</p>
-                <div style={{ overflowX:'auto', maxHeight:420, overflowY:'auto' }}>
-                  <table style={{ width:'100%', borderCollapse:'collapse', fontSize:12 }}>
-                    <thead><tr>
-                      <th style={{ padding:'8px 10px', textAlign:'left', fontSize:10, color:'var(--text-muted)', background:'rgba(255,255,255,0.04)', position:'sticky', top:0 }}>MOVER?</th>
-                      <th style={{ padding:'8px 10px', textAlign:'left', fontSize:10, color:'var(--text-muted)', background:'rgba(255,255,255,0.04)', position:'sticky', top:0 }}>NOME</th>
-                      <th style={{ padding:'8px 10px', textAlign:'left', fontSize:10, color:'var(--text-muted)', background:'rgba(255,255,255,0.04)', position:'sticky', top:0 }}>SCORE ROBINHO</th>
-                      <th style={{ padding:'8px 10px', textAlign:'left', fontSize:10, color:'var(--text-muted)', background:'rgba(255,255,255,0.04)', position:'sticky', top:0 }}>CLASSIFICAÇÃO</th>
-                      <th style={{ padding:'8px 10px', textAlign:'left', fontSize:10, color:'var(--text-muted)', background:'rgba(255,255,255,0.04)', position:'sticky', top:0 }}>ETAPA ATUAL (GUPY)</th>
-                      <th style={{ padding:'8px 10px', textAlign:'left', fontSize:10, color:'var(--text-muted)', background:'rgba(255,255,255,0.04)', position:'sticky', top:0 }}>E-MAIL</th>
-                    </tr></thead>
-                    <tbody>
-                      {gCands.map((c:any) => {
-                        const color = BADGE_COLORS[c.classificacao]||'136,135,128'
-                        const lbl = c.classificacao==='aprovado'?'✅ Aprovado':c.classificacao==='potencial'?'⚡ Potencial':'❌ Reprovado'
-                        return (
-                          <tr key={c.applicationId} style={{ borderBottom:'0.5px solid rgba(255,255,255,0.05)' }}>
-                            <td style={{ padding:'8px 10px' }}><input type="checkbox" checked={!!gSel[c.applicationId]} onChange={e=>setGSel(s=>({...s,[c.applicationId]:e.target.checked}))} style={{ width:16, height:16, cursor:'pointer', accentColor:'var(--green)' }} /></td>
-                            <td style={{ padding:'8px 10px', fontWeight:500 }}>{c.nome||'—'}</td>
-                            <td style={{ padding:'8px 10px' }}><ScoreBar value={c.score_total} color={color} /></td>
-                            <td style={{ padding:'8px 10px' }}><Badge color={color}>{lbl}</Badge></td>
-                            <td style={{ padding:'8px 10px', color:'var(--text-muted)' }}>{c.stepAtual}</td>
-                            <td style={{ padding:'8px 10px', color:'var(--text-muted)' }}>{c.email||'—'}</td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {gCands.length > 0 && (
-              <div className="skeu" style={{ padding:'1.5rem' }}>
-                <p style={{ fontSize:12, fontWeight:600, color:'var(--gold)', letterSpacing:.8, textTransform:'uppercase', marginBottom:'1rem' }}>3️⃣ MOVIMENTAÇÃO NA GUPY</p>
-                <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center' }}>
-                  <select value={gStepId} onChange={e=>setGStepId(e.target.value)} style={{ flex:1, minWidth:250 }}>
-                    <option value="">— Etapa de destino (ex: Entrevista RH) —</option>
-                    {gSteps.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
-                  </select>
-                  <button onClick={gupyMoverSelecionados} disabled={gLoading} style={{ padding:'12px 22px', borderRadius:8, fontSize:13, fontWeight:700, background:'linear-gradient(135deg,#2ECC71,#1A7A41)', color:'#fff', border:'none', cursor:'pointer' }}>
-                    🚀 Mover {Object.values(gSel).filter(Boolean).length} Selecionado(s) na Gupy
-                  </button>
-                </div>
-                <p style={{ fontSize:10, color:'var(--text-dim)', marginTop:8 }}>🛡️ Governança: a movimentação exige sua confirmação explícita. O Robinho nunca reprova candidatos automaticamente na Gupy — apenas move aprovados para frente, conforme LGPD.</p>
-                {gMoveLog.length > 0 && (
-                  <div style={{ marginTop:'1rem', maxHeight:180, overflowY:'auto', background:'rgba(0,0,0,0.25)', borderRadius:8, padding:'10px 14px' }}>
-                    {gMoveLog.map((l,i)=><p key={i} style={{ fontSize:11, padding:'2px 0', color: l.startsWith('✅')?'var(--green)':'var(--red-light)' }}>{l}</p>)}
-                  </div>
-                )}
-              </div>
-            )}
+        {nav==='gupy' && <div className="rb-gupy fade-in">
+          <div className="rb-row">
+            <div><h1>Triagem na Gupy</h1><p>Escolha uma vaga para analisar as candidaturas em Cadastro.</p></div>
+            <button disabled={gLoading||differentCode} onClick={openCriteria}>Ajustar parâmetros</button>
           </div>
-        )}
+          <section className="rb-panel">
+            <h2>Vaga</h2>
+            <form className="rb-row" onSubmit={e=>{e.preventDefault();gupyBuscarVagaPorId()}}>
+              <label>Código da vaga<input type="search" inputMode="numeric" required pattern="[0-9]+" disabled={gLoading} value={gBuscaId} placeholder="Ex. 11532042" onChange={e=>setGBuscaId(e.target.value)}/></label>
+              <button disabled={gLoading} type="submit">Buscar por código</button>
+              <button type="button" disabled={gLoading} onClick={gupyCarregarVagas}>{gJobs.length?'Atualizar lista':'Listar vagas abertas'}</button>
+            </form>
+            {!!gJobs.length && <label>Vagas abertas<select value={gJobId} disabled={gLoading} onChange={e=>{selectJob(e.target.value);setGBuscaId(e.target.value)}}>
+              <option value="">Selecione uma vaga</option>
+              {!!gJobId && !gJobs.some(j=>String(j.id)===gJobId) && <option value={gJobId}>{jobLabel}</option>}
+              {gJobs.map(j=><option key={j.id} value={j.id}>{j.name} · {j.id}</option>)}
+            </select></label>}
+            {gJobId && <div className="rb-selected">
+              <h3>{jobLabel}</h3>
+              <p>{[gJobId,gVagaInfo?.city,gVagaInfo?.status].filter(Boolean).join(' · ')}</p>
+              {gVagaInfo?.description && <details><summary>Descrição da vaga</summary><p>{String(gVagaInfo.description).replace(/<[^>]+>/g,' ')}</p></details>}
+            </div>}
+            <div className="rb-row">
+              <button className="rb-primary" aria-busy={screening} disabled={!gJobId||gLoading||processando||differentCode} onClick={gupyCarregarCandidatos}>
+                {screening?<><progress aria-label="Analisando candidaturas" /> {screenCount || 'Importando…'}</>:gCands.length?'Refazer triagem':'Iniciar triagem'}
+              </button>
+              {gVagaInfo && <button disabled={gLoading||differentCode} onClick={gupyAplicarVagaAosParametros}>Revisar critérios da vaga</button>}
+            </div>
+            {differentCode?<p role="status">Busque o novo código ou limpe o campo para continuar com a vaga {gJobId}.</p>:gStatus && <p role="status">{gStatus}</p>}
+          </section>
+          {!!gCands.length && <Review jobId={gJobId} candidates={gCands} steps={gSteps} selected={gSel} setSelected={setGSel}
+            loading={gLoading || differentCode} destination={gStepId} onDestination={setGStepId} onConfirm={gupyMoverSelecionados} moved={moved} log={gMoveLog}/>}
+        </div>}
 
         {/* CONFIGURAÇÕES */}
         {nav === 'config' && (

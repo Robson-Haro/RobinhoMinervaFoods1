@@ -14,7 +14,7 @@ i18n
     supportedLngs: ['pt', 'en', 'es'],
     interpolation: { escapeValue: false },
     detection: {
-      order: ['localStorage', 'navigator'],
+      order: ['localStorage'],
       caches: ['localStorage'],
       lookupLocalStorage: 'robinho_lang',
     },

@@ -1,6 +1,5 @@
 import Papa from 'papaparse'
-import * as XLSX from 'xlsx'
-import { type DadosCandidato } from './engine'
+import type { DadosCandidato } from './engine'
 
 export type ParseResult = { colunas: string[]; rows: Record<string, string>[]; total: number }
 
@@ -15,6 +14,7 @@ export async function parseArquivo(file: File): Promise<ParseResult> {
       })
     })
   }
+  const XLSX = await import('xlsx')
   const buf = await file.arrayBuffer()
   const wb = XLSX.read(buf, { type: 'array' })
   const ws = wb.Sheets[wb.SheetNames[0]]
@@ -23,7 +23,7 @@ export async function parseArquivo(file: File): Promise<ParseResult> {
 }
 
 export function mapearCandidato(row: Record<string, string>, mapeamento: Record<string, string>): DadosCandidato {
-  const get = (key: string) => (mapeamento[key] ? (row[mapeamento[key]] || '').trim() : '')
+  const get = (key: string) => (mapeamento[key] ? String(row[mapeamento[key]] ?? '').trim() : '')
   return {
     nome: get('nome'), telefone: formatTel(get('tel')), email: get('email'),
     linkedin_url: get('linkedin'), cidade: get('cidade'), estado: get('estado'),

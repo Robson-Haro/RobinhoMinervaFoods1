@@ -1,64 +1,114 @@
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-:root {
-  --red: #C41E3A; --red-dark: #8B1325; --red-light: #E8374F;
-  --gold: #C9A84C; --gold-light: #E8C97E;
-  --dark: #0A0A0F; --dark2: #12121A; --dark3: #1A1A26;
-  --text: #F0EEE8; --text-muted: rgba(240,238,232,0.55); --text-dim: rgba(240,238,232,0.3);
-  --border: rgba(255,255,255,0.12); --border2: rgba(201,168,76,0.3);
-  --green: #2ECC71; --orange: #E67E22; --blue: #3498DB;
-  --glass-bg: rgba(255,255,255,0.09); --glass-border: rgba(255,255,255,0.18);
-  --glass-shadow: 0 8px 32px rgba(0,0,0,0.22);
-  --radius: 12px; --radius-lg: 16px;
-  --font: 'Inter', -apple-system, sans-serif;
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  color-scheme:dark;
+  --dark:#070a10;--dark2:#101623;--dark3:#192339;
+  --red:#1747d9;--red-dark:#0834ad;--red-light:#ff9caa;
+  --gold:#82f4ce;--gold-light:#b4ffe4;--green:#82f4ce;--orange:#ffcd86;--blue:#9fbeff;
+  --text:#f7faff;--text-muted:#c3cde1;--text-dim:#aebbd2;
+  --border:#34415a;--border2:#557091;
+  --font:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
 }
-
-html, body {
-  font-family: var(--font); background: var(--dark); color: var(--text);
-  min-height: 100vh; overflow-x: hidden; -webkit-font-smoothing: antialiased;
-  background-image:
-    radial-gradient(ellipse 80% 50% at 20% 10%, rgba(196,30,58,0.12) 0%, transparent 60%),
-    radial-gradient(ellipse 60% 40% at 80% 80%, rgba(201,168,76,0.07) 0%, transparent 50%);
-  background-attachment: fixed;
+body{background:var(--dark);color:var(--text);font:1rem/1.5 var(--font)}
+.rb{min-height:100vh;background:radial-gradient(ellipse 75% 500px at 12% 0%,#102768,transparent),var(--dark);overflow-wrap:anywhere}
+.rb *{min-width:0}
+.rb :where(button,select,input,textarea,summary){font:inherit;color:inherit}
+.rb :where(button,summary,select){cursor:pointer}
+.rb :where(button,input,select,textarea){min-height:48px;border:1px solid #7283a2;border-radius:10px;padding:10px 16px;background:#10182a}
+.rb :where(input,select,textarea){display:block;width:100%;color:white}
+.rb textarea{resize:vertical}
+.rb input[type=checkbox]{display:inline-block;width:24px;min-height:24px;height:24px;accent-color:var(--green);flex:none;cursor:pointer}
+.rb :is(input,textarea)::placeholder{color:var(--text-dim);opacity:1}
+.rb :is(button,summary){font-weight:600;transition:background-color .2s ease-in-out,border-color .2s ease-in-out,color .2s ease-in-out}
+.rb :is(button,summary):hover:not(:disabled){background-color:#253553;border-color:#9cb8ff}
+.rb :focus-visible{outline:3px solid var(--green);outline-offset:3px}
+.rb button:disabled{cursor:not-allowed;background:#273149!important;color:#b9c4da!important;border-color:#455574;box-shadow:none!important}
+.rb .rb-primary,.rb button[style*="linear-gradient"]{position:relative;color:white!important;background:#184bdb!important;border:1px solid #5888ff!important;box-shadow:inset 0 1px 0 #ffffff30!important}
+.rb .rb-primary:hover:not(:disabled),.rb button[style*="linear-gradient"]:hover:not(:disabled){background:#0d3bbd!important;border-color:#98b8ff!important}
+.rb-primary progress{width:5rem;max-width:100%;margin-right:6px;accent-color:var(--green)}
+.rb-top{position:relative;z-index:6;display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:16px 4% 16px max(128px,10%);background:#05070bcc}
+.rb-top strong{font-size:1.55rem;letter-spacing:-.04em;margin-right:auto}
+.rb-top strong span{color:var(--green)}
+.rb-top select{width:auto;max-width:100%}
+.rb-links{position:relative}
+.rb summary{color:var(--green);padding:12px 4px;min-height:48px}
+.rb-links div{position:absolute;right:0;top:100%;display:grid;padding:8px;background:var(--dark2);width:min(235px,85vw);border-radius:14px;box-shadow:0 15px 32px #0007;border:1px solid var(--border)}
+.rb-links a{padding:12px;color:var(--text)}
+.rb-nav{display:flex;align-items:center;background:#0b1123;border-bottom:1px solid #ffffff30;border-top:1px solid #ffffff24;position:sticky;top:0;z-index:5;padding:4px max(1%,calc((100% - 1300px)/2));box-shadow:inset 0 1px 0 #ffffff0f,0 5px 18px #0002}
+.rb-nav>div{flex:0 1 auto;overflow-x:auto;display:flex;position:relative;scrollbar-width:none;scroll-behavior:smooth}
+.rb-nav>div::-webkit-scrollbar{display:none}
+.rb-nav>div::after{content:"";position:absolute;bottom:0;left:0;width:var(--width,0);height:3px;background:var(--green);transform:translateX(var(--offset,0));transition:transform .26s ease-in-out,width .26s ease-in-out}
+.rb-nav button{flex:none;background:transparent;border:0;color:var(--text-muted);padding:12px 19px}
+.rb-nav>button{font-size:1.8rem;line-height:1;padding:0;min-width:48px;color:var(--green)}
+.rb-nav button[aria-current]{background:#1b4fe065;color:white}
+.rb-nav button:focus-visible{outline-offset:-4px}
+.rb main{max-width:1280px;padding:clamp(24px,4vw,56px) clamp(14px,3vw,40px);margin:auto}
+.rb main *{scroll-margin-top:80px}
+.rb main h1{font-size:clamp(1.75rem,3vw,2.45rem)!important;letter-spacing:-.035em;line-height:1.2;margin-bottom:8px}
+.rb h2{font-size:1.33rem;letter-spacing:-.02em}
+.rb p,.rb small{color:var(--text-muted)}
+.rb-panel,.rb .glass,.rb .skeu,.rb dialog{background:#101725;border:1px solid #34415a;border-radius:18px;box-shadow:inset 0 1px #ffffff10,0 12px 30px #0002}
+.rb-gupy,.rb-panel,.rb-gupy fieldset,.rb-move{display:grid;gap:20px}
+.rb-panel,.rb dialog{padding:clamp(16px,2.7vw,34px)}
+.rb-row{display:flex;flex-wrap:wrap;gap:12px;align-items:end}
+.rb-gupy>.rb-row,.rb-review>.rb-row,.rb-move>.rb-row:first-child{justify-content:space-between;align-items:center}
+.rb-row label{flex:1 1 300px}
+.rb-gupy label{display:grid;gap:7px;font-weight:600}
+.rb-gupy :is(input,select){font-weight:400}
+.rb-gupy fieldset{border:0}
+.rb-fields{display:grid;grid-template-columns:2fr 1fr 1fr minmax(135px,.7fr);gap:14px}
+.rb-selected,.rb-move{border-top:1px solid var(--border);padding-top:18px}
+.rb-selected h3,.rb-chips button{color:var(--green)}
+.rb-list article{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,20%) 160px;gap:6px 12px;padding:10px;border-bottom:1px solid var(--border);align-items:start}
+.rb-list article:first-child{border-top:1px solid var(--border)}
+.rb-list article.picked{background:#123534;box-shadow:inset 3px 0 var(--green)}
+.rb-list article label{display:flex;gap:15px;align-items:center;cursor:pointer;min-height:48px}
+.rb-list article small{display:block;font-size:.9375rem;font-weight:400}
+.rb-score{min-height:48px;display:flex;gap:8px;align-items:center}
+.rb-score strong{font-size:1.2rem;font-variant-numeric:tabular-nums}
+.rb-list details[open]{grid-column:1/-1;padding:8px 16px;background:#090f1e}
+.rb-list details p{margin:6px 0}
+.rb .rb-hold{overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:none}
+.rb-hold span{position:relative}
+.rb-hold::before{content:"";position:absolute;inset:0;transform-origin:left;transform:scaleX(0);background:#006457}
+.rb-hold.press::before,.rb-hold.ready::before{transform:scaleX(1);transition:transform 1.2s linear}
+.rb dialog{color:white;width:min(480px,90vw);margin:auto}
+.rb dialog p{margin:16px 0}
+.rb dialog::backdrop{background:#000b}
+.rb [style*="font-size: 9px"],.rb [style*="font-size: 10px"],.rb [style*="font-size: 11px"],.rb [style*="font-size: 12px"],.rb [style*="font-size: 13px"],.rb [style*="font-size: 14px"]{font-size:.96rem!important}
+.rb :is(button,input,select,textarea)[style]{font-size:1rem!important;max-width:100%}
+.rb main label[style]{text-transform:none!important;letter-spacing:0!important}
+.rb :where(th,td){white-space:normal}
+.rb table{min-width:780px}
+.rb main [style*="overflow-x: auto"]{max-width:100%}
+.rb .fade-in{animation:rb-in .24s ease-in-out}
+@keyframes rb-in{from{opacity:.5;transform:translateY(4px)}to{opacity:1;transform:none}}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+ .rb-nav,.rb-gupy>.rb-panel:first-of-type{background:linear-gradient(125deg,#234ba440,transparent 48%,#60ffd410),#0e172cdb;-webkit-backdrop-filter:blur(20px) saturate(145%);backdrop-filter:blur(20px) saturate(145%)}
 }
-
-::-webkit-scrollbar { width: 4px; }
-::-webkit-scrollbar-track { background: var(--dark); }
-::-webkit-scrollbar-thumb { background: var(--red); border-radius: 2px; }
-
-.glass {
-  background: var(--glass-bg); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-  border: 0.5px solid var(--glass-border); border-radius: var(--radius-lg);
-  box-shadow: var(--glass-shadow);
+@media(max-width:900px){
+ .rb-fields,.rb-list article{grid-template-columns:1fr 1fr}
+ .rb-list article label{grid-column:1/-1}
+ .rb main [style*="grid-template-columns: repeat(4"]{grid-template-columns:1fr 1fr!important}
 }
-
-.skeu {
-  background: linear-gradient(145deg, #1e1e2e, #16162a);
-  border: 0.5px solid rgba(255,255,255,0.07); border-radius: var(--radius);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.07), inset 0 -1px 0 rgba(0,0,0,0.3), 0 4px 16px rgba(0,0,0,0.4);
+@media(max-width:680px){
+ .rb-top{padding:16px 14px 12px;gap:8px}
+ .rb-top strong{margin-left:114px;flex-basis:calc(100% - 114px);display:flex;align-items:center;min-height:48px}
+ .rb-links{margin-right:auto}
+ .rb-links div{right:auto;left:0}
+ .rb-nav button{padding-inline:12px}
+ .rb-nav{padding-inline:0}
+ .rb .rb-row>*{width:100%;max-width:100%;flex-basis:100%}
+ .rb-fields,.rb-list article,.rb main [style*="grid-template-columns"]{grid-template-columns:minmax(0,1fr)!important}
+ .rb main [style*="display: flex"]{flex-wrap:wrap!important}
+ .rb main [style*="white-space: nowrap"]{white-space:normal!important}
+ .rb main .glass,.rb main .skeu{padding:16px!important}
+ .rb main [style*="min-width:"]{min-width:0!important}
 }
-
-input, select, textarea {
-  font-family: var(--font); font-size: 13px; color: var(--text);
-  background: rgba(255,255,255,0.06); border: 0.5px solid var(--border);
-  border-radius: 8px; padding: 9px 13px; width: 100%;
-  transition: border-color .18s, background .18s; outline: none;
-}
-input:focus, select:focus, textarea:focus { border-color: var(--gold); background: rgba(255,255,255,0.09); }
-input::placeholder, textarea::placeholder { color: var(--text-dim); }
-select { appearance: none; cursor: pointer; }
-textarea { resize: vertical; line-height: 1.6; }
-
-a[href="https://cronograma-de-vagas.vercel.app/"] { font-size: 0 !important; }
-a[href="https://cronograma-de-vagas.vercel.app/"]::after {
-  content: "📅 Roadmap da Vaga";
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: .5px;
-}
-
-@keyframes fadeIn { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:translateY(0); } }
-@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
-
-.fade-in { animation: fadeIn .25s ease; }
-.pulse { animation: pulse 1.8s infinite; }
+@media(prefers-reduced-motion:reduce){.rb *,.rb *::after,.rb *::before{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+@media(prefers-reduced-transparency:reduce){.rb .rb-nav,.rb .rb-panel{background:#101725!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}}
+.rb-params>.rb-panel{display:grid;gap:10px}
+.rb-params>.rb-panel .rb-row{align-items:center;justify-content:space-between}
+.rb-advanced{margin:16px 0}
+.rb-advanced>summary{padding:14px;border:1px solid var(--border);border-radius:12px;background:#101725}
+.rb-advanced[open]>summary{margin-bottom:14px}
+.rb-params .glass:has(input[type=number]) label{margin-top:10px}
