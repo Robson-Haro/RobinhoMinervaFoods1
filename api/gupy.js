@@ -1,10 +1,24 @@
+import { authorize } from '../server/session.js'
 // ============================================================
 // Proxy seguro para a API da Gupy — roda no servidor da Vercel
 // O token NUNCA é exposto ao navegador.
 // Configure GUPY_API_TOKEN nas Environment Variables da Vercel.
 // ============================================================
 
+const items = data => data.results || data.data || (Array.isArray(data) ? data : [])
+const normalizar = valor => String(valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase()
+const validId = id => ['number','string'].includes(typeof id) && /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id))
+function emCadastro(application, cadastro) {
+  if (!validId(application?.id) || !validId(cadastro?.id)) return false
+  const state = normalizar(application.status)
+  if (state && !['in_process','in_progress','active'].includes(state)) return false
+  const id = application.currentStepId ?? application.stepId ?? application.currentStep?.id
+  return id != null ? String(id) === String(cadastro.id) :
+    normalizar(application.currentStepName ?? application.currentStep?.name) === 'cadastro'
+}
+
 export default async function handler(req, res) {
+  if (!await authorize(req,res)) return
   const token = process.env.GUPY_API_TOKEN
   if (!token) {
     return res.status(500).json({
@@ -245,15 +259,15 @@ export default async function handler(req, res) {
       // O Robinho só pode triar quem ainda está na etapa inicial "Cadastro".
       // Resolver o ID pela própria vaga evita depender de um ID fixo, que muda
       // entre processos seletivos.
-      const normalizar = (valor) => String(valor || '')
-        .normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase()
+      if (!validId(jobId)) return res.status(400).json({error:'Vaga inválida'})
+      res.setHeader('Cache-Control', 'private, no-store')
       const stepsResponse = await fetch(`${base}/jobs/${jobId}/steps`, { headers })
       const stepsData = await stepsResponse.json()
       if (!stepsResponse.ok) return res.status(stepsResponse.status).json(stepsData)
 
       const steps = stepsData.results || stepsData.data || (Array.isArray(stepsData) ? stepsData : [])
       const cadastro = steps.find((step) => normalizar(step.name) === 'cadastro')
-      if (!cadastro) {
+      if (!validId(cadastro?.id)) {
         return res.status(422).json({
           error: 'A etapa "Cadastro" não foi encontrada nesta vaga. Nenhum candidato foi triado por segurança.',
         })
@@ -261,23 +275,21 @@ export default async function handler(req, res) {
 
       // Paginar toda a vaga antes de filtrar. Assim candidatos em Cadastro não
       // ficam de fora quando a vaga possui mais de 100 inscrições.
-      const applications = []
+      const applications = new Map()
       for (let page = 1; page <= 100; page++) {
         const r = await fetch(`${base}/jobs/${jobId}/applications?perPage=100&page=${page}`, { headers })
         const data = await r.json()
         if (!r.ok) return res.status(r.status).json(data)
-        const pageItems = data.results || data.data || (Array.isArray(data) ? data : [])
-        applications.push(...pageItems)
-        if (pageItems.length < 100) break
+        const pageItems = items(data)
+        const total = Number(data.totalCount || data.total || data.pagination?.total || data.pagination?.totalCount || 0)
+        const before = applications.size
+        for (const app of pageItems) if (validId(app.id)) applications.set(String(app.id), app)
+        if (total ? applications.size >= total : pageItems.length < 100) break
+        if (applications.size === before || page === 100) {
+          return res.status(502).json({error:'A Gupy não retornou todas as inscrições. Repita a leitura antes de triar.'})
+        }
       }
-
-      const cadastroId = String(cadastro.id)
-      const somenteCadastro = applications.filter((application) => {
-        const currentStep = application.currentStep || {}
-        const currentStepId = application.currentStepId ?? application.stepId ?? currentStep.id
-        const currentStepName = application.currentStepName ?? currentStep.name
-        return String(currentStepId || '') === cadastroId || normalizar(currentStepName) === 'cadastro'
-      })
+      const somenteCadastro = [...applications.values()].filter(app=>emCadastro(app,cadastro))
 
       // A listagem v1 de candidaturas traz principalmente dados de contato. O
       // motor precisa do perfil profissional completo para comparar a pessoa à
@@ -291,12 +303,21 @@ export default async function handler(req, res) {
       for (let offset = 0; offset < candidateIds.length; offset += 50) {
         const ids = candidateIds.slice(offset, offset + 50)
         try {
-          const url = `https://api.gupy.io/api/v2/candidates?ids=${encodeURIComponent(ids.join(','))}&maxPageSize=50`
-          const profileResponse = await fetch(url, { headers })
-          if (!profileResponse.ok) continue
-          const profileData = await profileResponse.json()
-          const profiles = profileData.results || profileData.data || (Array.isArray(profileData) ? profileData : [])
-          for (const profile of profiles) profilesById.set(String(profile.id), profile)
+          const seen = new Set()
+          let pageToken = ''
+          do {
+            const params = new URLSearchParams({ids:ids.join(','), maxPageSize:'50'})
+            if (pageToken) params.set('pageToken',pageToken)
+            const response = await fetch('https://api.gupy.io/api/v2/candidates?' + params, {headers})
+            if (!response.ok) break
+            const data = await response.json()
+            for (const profile of items(data)) {
+              const id = String(profile.id)
+              if (ids.includes(id)) profilesById.set(id, profile)
+            }
+            seen.add(pageToken)
+            pageToken = data.nextPageToken || data.pagination?.nextPageToken || ''
+          } while (pageToken && !seen.has(pageToken) && seen.size < ids.length && ids.some(id=>!profilesById.has(id)))
         } catch {}
       }
 
@@ -310,7 +331,8 @@ export default async function handler(req, res) {
       return res.status(200).json({
         results: enriched,
         totalCount: enriched.length,
-        sourceTotalCount: applications.length,
+        sourceTotalCount: applications.size,
+        missingProfiles: enriched.filter(app=>!app.candidateProfile).length,
         enrichedProfiles: profilesById.size,
         filteredByStep: { id: cadastro.id, name: cadastro.name },
       })
@@ -320,16 +342,33 @@ export default async function handler(req, res) {
     if (action === 'move' && req.method === 'POST') {
       const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
       const { jobId, applicationId, stepId } = body || {}
-      if (!jobId || !applicationId || !stepId) {
+      if (![jobId,applicationId,stepId].every(validId)) {
         return res.status(400).json({ error: 'jobId, applicationId e stepId são obrigatórios' })
+      }
+      // Revalidar imediatamente antes da escrita. Nunca repetir PATCH automaticamente.
+      const [stepsResponse, appResponse] = await Promise.all([
+        fetch(`${base}/jobs/${jobId}/steps`, {headers}),
+        fetch(`${base}/jobs/${jobId}/applications?id=${applicationId}`, {headers}),
+      ])
+      if (!stepsResponse.ok || !appResponse.ok) return res.status(502).json({error:'Não foi possível confirmar a etapa atual na Gupy.'})
+      const steps = items(await stepsResponse.json())
+      const cadastro = steps.find(s=>normalizar(s.name)==='cadastro')
+      const target = steps.find(s=>String(s.id)===String(stepId))
+      const blocked = /cadastro|registration|reprov|rejei|reject|disapprov|desist|withdraw|give.up|contrat|hire|hiring|final|cancel|encerr|elimin|admiss|arquiv|disqualif/
+      if (!target || !target.name || blocked.test(normalizar(target.name + ' ' + (target.type || '')))) {
+        return res.status(422).json({error:'Escolha uma etapa intermediária válida desta vaga.'})
+      }
+      const application = items(await appResponse.json()).find(a=>String(a.id)===String(applicationId))
+      if (!emCadastro(application,cadastro)) {
+        return res.status(409).json({error:'Candidatura indisponível ou fora de Cadastro. Atualize a leitura.'})
       }
       const r = await fetch(`${base}/jobs/${jobId}/applications/${applicationId}`, {
         method: 'PATCH',
         headers,
         body: JSON.stringify({ currentStepId: Number(stepId) }),
       })
-      const data = await r.json()
-      return res.status(r.status).json(data)
+      if (r.ok) return res.status(200).json({ok:true})
+      return res.status(r.status).json({error:'A Gupy não confirmou a movimentação. Confira na plataforma antes de repetir.'})
     }
 
     return res.status(400).json({ error: 'Ação inválida. Use: jobs, steps, applications, move' })

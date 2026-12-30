@@ -4,182 +4,132 @@ import './portal.css'
 
 type SystemCard = {
   name: string
-  eyebrow: string
   description: string
-  href?: string
-  icon: string
-  tone: 'red' | 'blue' | 'beige'
-  internal?: boolean
+  href: string
 }
 
 const systems: SystemCard[] = [
   {
     name: 'Roadmap da Vaga',
-    eyebrow: 'Planejamento',
     description: 'Transforme o Time to Fill em um plano visual, automático e pronto para compartilhar.',
     href: 'https://cronograma-de-vagas.vercel.app/',
-    icon: '◫',
-    tone: 'red',
   },
   {
     name: 'Kairós',
-    eyebrow: 'Inteligência de talentos',
     description: 'Cruze candidatos, vagas e requisitos para ampliar o aproveitamento interno.',
     href: 'https://minerva-foods-kairos.vercel.app/',
-    icon: '✦',
-    tone: 'beige',
-  },
-  {
-    name: 'Robinho',
-    eyebrow: 'Gestão de seleção',
-    description: 'Centralize parâmetros, triagens, resultados e integrações do processo seletivo.',
-    icon: 'R',
-    tone: 'blue',
-    internal: true,
   },
   {
     name: 'Eureka',
-    eyebrow: 'Busca estratégica',
     description: 'Localize e organize perfis públicos do LinkedIn para acelerar o hunting de talentos.',
     href: 'https://olho-de-guia.vercel.app/',
-    icon: 'E',
-    tone: 'blue',
   },
   {
     name: 'Hakol Hunter',
-    eyebrow: 'Agente de hunting',
     description: 'Acelere a busca ativa de profissionais com apoio de um agente especializado.',
     href: 'https://maia.minervafoods.com/c/new?agent_id=agent_sXlRSZueB9PGxl-69l8wV',
-    icon: '⌁',
-    tone: 'red',
   },
 ]
 
 export default function Portal() {
   const [enteredRobinho, setEnteredRobinho] = useState(false)
-  const [autorizado, setAutorizado] = useState(() => sessionStorage.getItem('robinho_acesso') === 'liberado')
-  const [senha, setSenha] = useState('')
-  const [erroSenha, setErroSenha] = useState('')
+  const [started, setStarted] = useState(false)
+  const [show, setShow] = useState(false)
+  const [autorizado, setAutorizado] = useState(false)
+  const [busy,setBusy] = useState(true)
+  const [senha,setSenha] = useState('')
+  const [erroSenha,setErroSenha] = useState('')
 
-  const validarAcesso = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (senha === 'proibido') {
-      sessionStorage.setItem('robinho_acesso', 'liberado')
-      setAutorizado(true)
-      setErroSenha('')
-      return
+  React.useEffect(()=>{
+    const cancel = new AbortController()
+    const expire = () => {
+      setEnteredRobinho(false); setStarted(false); setAutorizado(false)
+      setErroSenha('Sessão encerrada. Entre novamente.')
     }
-    setErroSenha('Senha inválida. Tente novamente.')
+    window.addEventListener('robinho:expired',expire)
+    fetch('/api/gupy?action=session',{signal:cancel.signal,cache:'no-store'})
+      .then(async r => {if(r.ok && (await r.json()).ok && !cancel.signal.aborted)setAutorizado(true)})
+      .catch(()=>{})
+      .finally(()=>{if(!cancel.signal.aborted)setBusy(false)})
+    return ()=>{cancel.abort(); window.removeEventListener('robinho:expired',expire)}
+  },[])
+
+  async function access(login:boolean) {
+    if(busy)return
+    setBusy(true)
+    setErroSenha('')
+    try {
+      const r=await fetch('/api/gupy?action='+(login?'login':'logout'),{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(login?{password:senha}:{})
+      })
+      const result=await r.json()
+      if(!r.ok || !result.ok){setErroSenha(result.error || 'Não foi possível concluir. Tente novamente.');return}
+      setSenha('');setShow(false);setStarted(false);setEnteredRobinho(false);setAutorizado(login)
+    } catch {setErroSenha('Não foi possível conectar. Verifique a conexão e tente novamente.')}
+    finally {setBusy(false)}
   }
 
-  if (!autorizado) {
-    return (
-      <main className="talent-portal" style={{ display:'grid', placeItems:'center', minHeight:'100vh', padding:24 }}>
-        <div className="portal-orb orb-red" /><div className="portal-orb orb-blue" /><div className="portal-orb orb-beige" />
-        <form onSubmit={validarAcesso} className="glass-metal" style={{ position:'relative', zIndex:2, width:'min(100%, 430px)', padding:'34px', borderRadius:18 }}>
-          <img src="https://cronograma-de-vagas.vercel.app/minerva-logo.svg" alt="Minerva Foods" style={{ width:78, marginBottom:26 }} />
-          <span className="portal-kicker">ACESSO RESTRITO</span>
-          <h1 style={{ margin:'8px 0 10px', fontSize:30, letterSpacing:'-1.4px' }}>Ecossistema de<br /><strong>Talent Acquisition</strong></h1>
-          <p style={{ margin:'0 0 22px', maxWidth:330 }}>Digite a senha para acessar os sistemas de gestão de talentos.</p>
-          <label htmlFor="senha-acesso" style={{ display:'block', marginBottom:8, color:'#d7bd67', fontWeight:700, fontSize:11, letterSpacing:1, textTransform:'uppercase' }}>Senha de acesso</label>
-          <input id="senha-acesso" autoFocus type="password" value={senha} onChange={e => { setSenha(e.target.value); setErroSenha('') }} placeholder="Digite sua senha" style={{ width:'100%', boxSizing:'border-box', borderRadius:10, padding:'13px 14px', background:'rgba(6,14,26,.7)', border:'1px solid rgba(203,222,239,.26)', color:'#fff', fontSize:15 }} />
-          {erroSenha && <p role="alert" style={{ color:'#ff9ca9', fontSize:12, margin:'10px 0 0' }}>{erroSenha}</p>}
-          <button type="submit" style={{ width:'100%', marginTop:18, border:0, borderRadius:10, padding:'13px 16px', background:'linear-gradient(135deg,#bd4053,#7f2433)', color:'#fff', fontWeight:800, cursor:'pointer' }}>Entrar no ecossistema →</button>
-        </form>
-      </main>
-    )
-  }
+  const brand = <div className="ta-brand"><b>Minerva Foods</b><span aria-hidden="true">/</span> Talent Acquisition</div>
+  const waves = <svg aria-hidden="true" className="ta-waves" viewBox="0 0 600 330" preserveAspectRatio="none">
+    <defs><linearGradient id="ta-spectrum" x2="1" y2="0"><stop stopColor="#7eacff"/><stop offset=".68" stopColor="#85ffe0"/><stop offset="1" stopColor="#d2fffe"/></linearGradient></defs>
+    <g fill="none" stroke="url(#ta-spectrum)" strokeWidth="1.4">
+      {Array.from({length:42},(_,i) => <path key={i} d={`M-10 ${45+i*5} C160 ${300+i*4} 230 ${-145+i*11} 365 ${118+i*2} S545 ${244-i*6} 620 ${80+i*5}`} opacity={.45+i/90}/>)}
+    </g>
+  </svg>
 
-  if (enteredRobinho) {
-    return (
-      <div className="robinho-shell">
-        <button className="portal-return" onClick={() => setEnteredRobinho(false)} aria-label="Voltar para o Ecossistema de Talent Acquisition Estratégico">
-          <span className="home-icon">⌂</span> HOME
+  if (!autorizado) return <main className="ta-portal ta-login">
+    <div className="ta-entry">
+      <section className="ta-cover">
+        {brand}
+        <h1>Gestão de <br/>talentos<span>.</span></h1>
+        <p>Planejamento de vagas, busca de profissionais e triagem na Gupy.</p>
+        {waves}
+      </section>
+      <form onSubmit={e=>{e.preventDefault();void access(true)}} className="ta-form">
+        <div className="ta-lock"><svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0110 0v3M12 14v4"/></svg>Acesso restrito</div>
+        <h2>Entrar no portal</h2>
+        <label htmlFor="senha-acesso">Senha de acesso</label>
+        <div className="ta-field">
+          <input id="senha-acesso" required autoComplete="current-password" type={show?'text':'password'} value={senha} onChange={e=>{setSenha(e.target.value);setErroSenha('')}} aria-invalid={!!erroSenha} />
+          <button type="button" onClick={()=>setShow(!show)}>{show?'Ocultar':'Mostrar'}</button>
+        </div>
+        {erroSenha && <p role="alert">{erroSenha}</p>}
+        <button type="submit" disabled={busy} className="ta-go">{busy?"Aguarde…":"Entrar"} <span aria-hidden="true">→</span></button>
+      </form>
+    </div>
+  </main>
+
+  function navigate(enter: boolean) {
+    if (enter) setStarted(true)
+    setEnteredRobinho(enter)
+    requestAnimationFrame(() => {
+      document.getElementById(enter?'ta-back':'ta-start')?.focus({preventScroll:true})
+      window.scrollTo(0,0)
+    })
+  }
+  return <>
+    {started && <div className="robinho-shell" hidden={!enteredRobinho}>
+      <button id="ta-back" className="portal-return" onClick={()=>navigate(false)} aria-label="Voltar ao portal"><span aria-hidden="true">‹</span> Portal</button>
+      <App/>
+    </div>}
+    {!enteredRobinho && <main className="ta-portal">
+      <div className="ta-hub">
+        <header>{brand}<button className="ta-logout" disabled={busy} onClick={()=>void access(false)}>Sair</button></header>
+        {erroSenha && <p role="alert">{erroSenha}</p>}
+        <h1>Sistemas de seleção</h1>
+        <button id="ta-start" className="ta-cover" onClick={()=>navigate(true)}>
+          <strong>Robinho</strong>
+          <span>Configure os filtros, faça a triagem na Gupy e revise os resultados.</span>
+          <b>{started?'Retomar':'Abrir'} Robinho　→</b>
+          {waves}
         </button>
-        <App />
+        <nav aria-label="Outros sistemas, abrem em nova aba">
+          {systems.map(s=><a key={s.name} href={s.href} target="_blank" rel="noopener noreferrer">
+            <strong>{s.name} <span aria-hidden="true">↗</span></strong>
+            <span>{s.description}</span>
+          </a>)}
+        </nav>
       </div>
-    )
-  }
-
-  const openSystem = (system: SystemCard) => {
-    if (system.internal) {
-      setEnteredRobinho(true)
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-      return
-    }
-    if (system.href) window.open(system.href, '_blank', 'noopener,noreferrer')
-  }
-
-  return (
-    <main className="talent-portal">
-      <div className="portal-orb orb-red" />
-      <div className="portal-orb orb-blue" />
-      <div className="portal-orb orb-beige" />
-
-      <header className="portal-header">
-        <img src="https://cronograma-de-vagas.vercel.app/minerva-logo.svg" alt="Minerva Foods" className="portal-logo" />
-        <div className="portal-status"><span /> Ecossistema ativo</div>
-      </header>
-
-      <section className="portal-hero">
-        <div className="hero-copy">
-          <span className="portal-kicker">TALENT ACQUISITION · DIGITAL ECOSYSTEM</span>
-          <h1 style={{ fontSize: 'clamp(43px, 6vw, 88px)', letterSpacing: '-4px' }}>
-            Ecossistema de<br /><strong>Talent Acquisition<br />Estratégico</strong>
-          </h1>
-          <p>
-            Uma experiência única para planejar, encontrar, avaliar e movimentar talentos.
-            Escolha o sistema que apoiará sua próxima decisão.
-          </p>
-        </div>
-
-        <div className="hero-dashboard glass-metal">
-          <div><span>Sistemas integrados</span><strong>05</strong></div>
-          <div><span>Jornada</span><strong>End-to-end</strong></div>
-          <div><span>Experiência</span><strong>Talent Tech</strong></div>
-        </div>
-      </section>
-
-      <section className="systems-section">
-        <div className="section-heading">
-          <div>
-            <span>SELECIONE UMA SOLUÇÃO</span>
-            <h2>Seu ecossistema de talentos</h2>
-          </div>
-          <p>Os sistemas externos abrem em uma nova aba, mantendo este portal disponível para retorno.</p>
-        </div>
-
-        <div className="systems-grid">
-          {systems.map((system, index) => (
-            <button
-              key={system.name}
-              className={`system-card system-${system.tone} ${index === 2 ? 'system-featured' : ''}`}
-              onClick={() => openSystem(system)}
-              aria-label={`Abrir ${system.name}`}
-            >
-              <div className="card-metal-shine" />
-              <div className="card-top">
-                <span className="system-icon">{system.icon}</span>
-                <span className="system-number">{String(index + 1).padStart(2, '0')}</span>
-              </div>
-              <div className="card-content">
-                <span className="card-eyebrow">{system.eyebrow}</span>
-                <h3>{system.name}</h3>
-                <p>{system.description}</p>
-              </div>
-              <div className="card-action">
-                <span>Acessar sistema</span>
-                <strong>→</strong>
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <footer className="portal-footer">
-        <span>Minerva Foods · Talent Acquisition</span>
-        <span>Conectando pessoas, dados e decisões.</span>
-      </footer>
-    </main>
-  )
+    </main>}
+  </>
 }
