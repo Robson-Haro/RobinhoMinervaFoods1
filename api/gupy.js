@@ -1,3 +1,4 @@
+import { enrichJob } from '../server/job-description.js'
 import { authorize } from '../server/session.js'
 // ============================================================
 // Proxy seguro para a API da Gupy — roda no servidor da Vercel
@@ -36,64 +37,7 @@ export default async function handler(req, res) {
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
   const action = req.query.action
 
-  // Enriquecer vaga com a descrição completa (detalhe v1 → descoberta de páginas de carreiras → páginas públicas)
-  async function enriquecer(job) {
-    if (!job || (job.description && String(job.description).length > 20)) return job
-
-    const un = (s) => { try { return s ? JSON.parse('"' + s + '"').trim() : '' } catch { return '' } }
-    const pega = (html, campo) => {
-      const m = html.match(new RegExp('"' + campo + '":"((?:[^"\\\\]|\\\\.)*)"'))
-      return m ? un(m[1]) : ''
-    }
-
-    // Tentativa 1: endpoint de detalhe v1 com fields=all
-    try {
-      const r = await fetch(`${base}/jobs/${job.id}?fields=all`, { headers })
-      if (r.ok) {
-        const d = await r.json()
-        const full = d.data || d
-        if (full && (full.description || full.responsibilities)) return { ...job, ...full, fonteDescricao: 'API detalhe v1' }
-      }
-    } catch {}
-
-    // Tentativa 2: descobrir TODAS as páginas de carreiras da empresa e priorizar a da vaga
-    let sites = []
-    try {
-      let r = null
-      for (const path of ['career-pages', 'careerpages', 'careerPages']) {
-        r = await fetch(`${base}/${path}?fields=all&perPage=100`, { headers })
-        if (r.ok) break
-      }
-      if (r && r.ok) {
-        const d = await r.json()
-        const paginas = d.results || d.data || []
-        const urlDe = (p) => p.siteUrl || p.url || (p.subdomain ? `https://${p.subdomain}.gupy.io` : null)
-        const propria = paginas.find(p => String(p.id) === String(job.careerPageId))
-        if (propria && urlDe(propria)) sites.push(urlDe(propria))
-        for (const p of paginas) { const u = urlDe(p); if (u && !sites.includes(u)) sites.push(u) }
-      }
-    } catch {}
-    if (!sites.length) sites = ['https://minervafoods.gupy.io']
-    sites = sites.slice(0, 5)
-
-    // Tentativa 3: ler a descrição da página pública de cada site (a da vaga primeiro)
-    for (const site of sites) {
-      try {
-        const rp = await fetch(`${String(site).replace(/\/$/, '')}/jobs/${job.id}`, { redirect: 'follow' })
-        if (!rp.ok) continue
-        const html = await rp.text()
-        const description = pega(html, 'description')
-        const responsibilities = pega(html, 'responsibilities')
-        const prerequisites = pega(html, 'prerequisites')
-        const additionalInformation = pega(html, 'additionalInformation')
-        if (description || responsibilities || prerequisites) {
-          return { ...job, description, responsibilities, prerequisites, additionalInformation, fonteDescricao: site }
-        }
-      } catch {}
-    }
-
-    return job
-  }
+  const enriquecer = (job,url) => enrichJob(job,base,headers,url)
 
   // Não expor metadados do token em endpoint público. A integração é validada
   // pelas próprias operações de leitura de vagas e candidaturas.
@@ -116,7 +60,7 @@ export default async function handler(req, res) {
         total = data.totalCount || data.total || data.pagination?.total || data.pagination?.totalCount || total
         if (itens.length < 100 || (total && vagas.length >= total)) break
       }
-      return res.status(200).json({ results: vagas, totalCount: total || vagas.length, truncated: total > vagas.length })
+      return res.status(200).json({ results: vagas.map(({id,name})=>({id,name})), totalCount: total || vagas.length, truncated: total > vagas.length })
     }
 
     // RASTREADOR: diagnóstico completo da busca de descrição
@@ -181,12 +125,16 @@ export default async function handler(req, res) {
     // Buscar vaga específica por ID — busca EXATA multiestratégia
     if (action === 'jobinfo') {
       const jobId = String(req.query.jobId || '').trim()
-      if (!jobId) return res.status(400).json({ error: 'jobId obrigatório' })
+      if (!validId(jobId)) return res.status(400).json({ error: 'jobId inválido' })
       const bate = (j) => j && (String(j.id) === jobId || String(j.code || '').endsWith('-' + jobId))
-      const extrair = (d) => (d && (d.results || d.data || (Array.isArray(d) ? d : []))) || []
+      const extrair = d => {
+        const rows = d?.results ?? d?.data?.results ?? d?.data ?? d
+        return Array.isArray(rows) ? rows : rows?.id ? [rows] : []
+      }
 
       // Estratégias diretas (rápidas)
       const tentativas = [
+        `${base}/jobs?id=${jobId}&fields=all`,
         `https://api.gupy.io/api/v2/jobs/${jobId}`,
         `https://api.gupy.io/api/v2/jobs?ids[]=${jobId}`,
         `https://api.gupy.io/api/v2/jobs?ids=${jobId}`,
@@ -200,7 +148,7 @@ export default async function handler(req, res) {
           const d = await r.json()
           const candidatos = extrair(d)
           const job = candidatos.length ? candidatos.find(bate) : (bate(d.data || d) ? (d.data || d) : null)
-          if (job) return res.status(200).json({ job: await enriquecer(job), estrategia: url.split('?')[0] })
+          if (job) return res.status(200).json({ job: await enriquecer(job,url), estrategia: url.split('?')[0] })
         } catch {}
       }
 

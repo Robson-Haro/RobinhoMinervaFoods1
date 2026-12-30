@@ -1,3 +1,4 @@
+import {jobDescription} from './lib/job-description'
 import React, { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import i18n, { LANGS } from './i18n'
@@ -39,14 +40,14 @@ function limparCargoGupy(valor: unknown): string {
 function termosObrigatoriosDaVaga(vaga: any): string[] {
   // Só sugerimos termos técnicos inequívocos encontrados nos pré-requisitos da vaga.
   // O recrutador pode ajustar antes da triagem; isso evita transformar texto genérico em bloqueio.
-  return sugerirRequisitos([vaga?.prerequisites,vaga?.relevantExperiences].filter(Boolean).join('\n'))
-
+  return sugerirRequisitos(jobDescription(vaga).available
+    .filter(part=>part.key==='prerequisites'||part.key==='relevantExperiences')
+    .map(part=>part.text).join('\n'))
 }
 
 function dadosDaVaga(job: any): DadosVagaImportada {
   const cargo = limparCargoGupy(job?.roleName || job?.role?.name || job?.name)
-  const descritivo = [job?.description, job?.responsibilities, job?.prerequisites, job?.relevantExperiences]
-    .filter(Boolean).join('\n\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim()
+  const descritivo = jobDescription(job).criteria
   return { nome: limparCargoGupy(job?.name), cargo, descritivo, obrigatorios: termosObrigatoriosDaVaga(job) }
 }
 
@@ -54,6 +55,17 @@ async function requestGupy(url:string, init?:RequestInit){
   const response=await fetch(url,init)
   if(response.status===401)window.dispatchEvent(new Event('robinho:expired'))
   return response
+}
+
+function JobDescription({job}:{job:Record<string,unknown>}) {
+  const {available,missing}=jobDescription(job)
+  return <>
+    {!!missing.length && <p role="status" className="rb-description-note">Seções não identificadas na Gupy: {missing.join(' e ')}. Confira os critérios em “Revisar critérios da vaga” antes de triar.</p>}
+    {!!available.length && <details className="rb-description" key={String(job.id)}>
+      <summary>Descrição da vaga</summary>
+      {available.map(part=><section key={part.key}><h4>{part.title}</h4><p>{part.text}</p></section>)}
+    </details>}
+  </>
 }
 
 export default function App() {
@@ -810,7 +822,7 @@ export default function App() {
             {gJobId && <div className="rb-selected">
               <h3>{jobLabel}</h3>
               <p>{[gJobId,gVagaInfo?.city,gVagaInfo?.status].filter(Boolean).join(' · ')}</p>
-              {gVagaInfo?.description && <details><summary>Descrição da vaga</summary><p>{String(gVagaInfo.description).replace(/<[^>]+>/g,' ')}</p></details>}
+              {gVagaInfo && <JobDescription job={gVagaInfo}/>}
             </div>}
             <div className="rb-row">
               <button className="rb-primary" aria-busy={screening} disabled={!gJobId||gLoading||processando||differentCode} onClick={gupyCarregarCandidatos}>

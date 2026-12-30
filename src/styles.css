@@ -112,3 +112,8 @@ body{background:var(--dark);color:var(--text);font:1rem/1.5 var(--font)}
 .rb-advanced>summary{padding:14px;border:1px solid var(--border);border-radius:12px;background:#101725}
 .rb-advanced[open]>summary{margin-bottom:14px}
 .rb-params .glass:has(input[type=number]) label{margin-top:10px}
+
+.rb-selected .rb-description section {margin: 1rem 0 1.5rem}
+.rb-selected .rb-description h4 {color:var(--green);font-size:1.1rem;margin-bottom:.45rem}
+.rb-selected .rb-description section p {white-space:pre-line;overflow-wrap:anywhere;font-size:1.05rem;line-height:1.65;max-width:80ch}
+.rb-selected .rb-description-note {border-left:4px solid #80f5ce;padding:.65rem 1rem;color:#f2f7ff;margin:.8rem 0}
